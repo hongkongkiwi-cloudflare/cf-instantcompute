@@ -12,7 +12,7 @@ Choose the entry point based on where the job waits.
 | `ic ci gitlab` | GitLab Runner inside a fresh guest | At most one GitLab shell job |
 | `ic ci azure` | The Azure Pipelines agent inside a fresh guest | One Azure job |
 
-The `ic ci` commands use local Apple container, Docker or Podman capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
+The `ic ci` commands use local Apple container, Docker, Podman or experimental [Firecracker](firecracker.md) capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
 
 ## Test without CI accounts
 

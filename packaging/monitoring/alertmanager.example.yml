@@ -1,0 +1,23 @@
+# Choose only the integrations in use. Mount secrets outside the checkout.
+route:
+  receiver: operations
+  group_by: [alertname, host]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: operations
+    slack_configs:
+      - api_url_file: /run/secrets/slack_webhook
+        channel: '#operations'
+        send_resolved: true
+    discord_configs:
+      - webhook_url_file: /run/secrets/discord_webhook
+        send_resolved: true
+    telegram_configs:
+      - bot_token_file: /run/secrets/telegram_token
+        chat_id: -1000000000000
+        send_resolved: true
+    webhook_configs:
+      - url_file: /run/secrets/incident_webhook
+        send_resolved: true

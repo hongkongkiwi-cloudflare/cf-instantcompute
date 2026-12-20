@@ -31,3 +31,7 @@ runs-on: instantcompute-shared-pool-firecracker-x64
 ARM hosts use the `-arm64` suffix. Shared slots mean multiple independent guests on the Linux host. Auto discovery excludes Firecracker. The dedicated label is reserved by the native controller. Restrict Worker grants to the actual Firecracker agent too. A grant authenticates a controller and cannot attest to its underlying hardware.
 
 The adapter uses `io.containerd.run.kata-fc.v2` with the devmapper snapshotter. It does not provision the host, configure storage, enable nested virtualization, or install a shim. A failed launch consumes its reservation. Inspect `ic logs fc.local.json` and the host's containerd diagnostics before retrying.
+
+### Live qualification
+
+On an otherwise idle, dedicated Linux host with procps and jq, run `tests/firecracker-smoke fc.local.json` after enrollment. This consumes one additional configured start. It checks for a live Firecracker process alongside the labelled guest, verifies the runner listener and absence of mounted daemon sockets, then checks that both the guest and process disappear. The check assumes a process named `firecracker` visible to the operator. A passing check supports host qualification and does not provide hardware attestation.

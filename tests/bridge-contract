@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Offline contract for the optional helper. Never submit lifecycle operations.
+set -euo pipefail
+umask 077
+expected='agentcore aws blaxel boat cloudflare codesandbox colab daytona digitalocean docker e2b freestyle gcloud hetzner instabox modal railway runloop runpod tensorlake vercel vultr'
+catalog=$(ic-panda catalog)
+registry=$(ic-panda providers)
+jq -e --arg expected "$expected" --argjson registry "$registry" '
+  (map(.provider)|sort|join(" "))==$expected and
+  (map(.provider)|sort)==($registry|map(.[0])|sort) and
+  all(.[];
+    (.keyLogin|type)=="boolean" and (.stop|type)=="boolean" and
+    (.route== (if .provider=="instabox" then "native"
+               elif .provider=="agentcore" or .provider=="railway" then "lifecycle"
+               else "fleet" end)))' <<<"$catalog" >/dev/null
+for provider in $expected; do
+  if ic-panda relative-path "$provider" ready >/dev/null 2>&1; then
+    echo "$provider accepted an unsafe profile path" >&2
+    exit 1
+  fi
+done
+echo '22 provider descriptors and profile path checks passed'

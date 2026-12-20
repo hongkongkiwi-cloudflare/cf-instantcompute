@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Explicit live test on an otherwise idle Firecracker host. Uses one configured start.
+set -euo pipefail
+umask 077
+config=${1:?provide an existing Firecracker-only config}
+[[ $(uname -s) == Linux && -c /dev/kvm ]] || { echo "Linux KVM required" >&2; exit 1; }
+label=$(jq -er 'select(.local_only and (.accounts|length)==1 and
+  .accounts[0].provider=="firecracker" and (.accounts[0].pools|length)==1)
+  | .accounts[0].pools[0].label | select(test("^instantcompute-shared-pool-firecracker-(arm64|x64)$"))' "$config")
+guests() {
+  nerdctl --namespace instantcompute --snapshotter devmapper ps -aq --filter label=ic.job
+}
+before=$(guests)
+[[ -z $before ]] || { echo "Test requires an idle namespace" >&2; exit 1; }
+if pgrep -x firecracker >/dev/null; then echo "Test requires an idle host" >&2; exit 1; fi
+start=$SECONDS
+ic ci --file "$config" --label "$label" run -- sh -ec '
+  test "$(id -u)" = 1000
+  test ! -S /run/containerd/containerd.sock
+  test ! -S /var/run/docker.sock
+  /opt/actions-runner/bin/Runner.Listener --version
+  sleep 10
+' &
+job=$!
+observed=false
+while kill -0 "$job" 2>/dev/null; do
+  if pgrep -x firecracker >/dev/null && [[ -n $(guests) ]]; then observed=true; break; fi
+  sleep 1
+done
+wait "$job"
+[[ $observed == true ]] || { echo "No running Firecracker guest observed" >&2; exit 1; }
+for _ in {1..30}; do
+  after=$(guests)
+  if [[ -z $after ]] && ! pgrep -x firecracker >/dev/null; then
+    echo "Firecracker process, guest isolation and cleanup verified in $((SECONDS-start))s"
+    exit 0
+  fi
+  sleep 1
+done
+echo "Guest cleanup incomplete. Inspect the host and controller journal." >&2
+exit 1

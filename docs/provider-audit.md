@@ -25,3 +25,5 @@ Compared the installed bridge's `ic-panda providers` IDs against [PandaCode's sa
 2. Exercise native paginated inventory against live, multi-page accounts. Retry a failed placement only after confirming no machine or runner can still pick up work. Keep ambiguous creates blocked.
 3. Verify scoped grants and shared direct/fleet spending caps under production load. Automate provider-specific exports for the existing invoice importer.
 4. Define a Rust capability interface for OS, architecture, image, sizing, health, quota, command delivery and cleanup. Add a provider only after passing the same lifecycle suite. Pin and periodically compare the upstream registry and supported operations.
+
+Run `tests/bridge-contract` with the optional helper on PATH for an offline check of registry IDs, route and capability metadata types, and rejection of relative profile paths for every ID. This check never provisions resources. The native [Firecracker backend](firecracker.md) is independent of that registry.
