@@ -1,0 +1,18 @@
+name: Incus lifecycle
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/runner/batch.rs', 'examples/incus.json', 'tests/incus-smoke', '.github/workflows/incus.yml']
+permissions:
+  contents: read
+jobs:
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --bin ic
+      - run: tests/incus-smoke

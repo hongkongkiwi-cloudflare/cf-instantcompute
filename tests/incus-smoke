@@ -1,0 +1,14 @@
+#!/bin/bash
+# Run only in a disposable, dedicated GitHub-hosted Ubuntu VM.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends incus incus-client
+sudo incus admin init --minimal
+sudo incus image copy images:debian/12 local: --alias smoke
+id=$(sudo incus image info smoke | awk '/^Fingerprint:/ {print $2}')
+[[ $id =~ ^[0-9a-f]{64}$ ]]
+config="$RUNNER_TEMP/incus.local.json"
+jq --arg image "$id" '.image=$image | .namespace="default" | .profile="default" | .daily_limit=1 | .cpus=1 | .memory_mib=512 | .deadline_seconds=60' examples/incus.json > "$config"
+sudo -H target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && echo verified' | grep -x verified
+sudo incus list --format json | jq -e 'length==0'

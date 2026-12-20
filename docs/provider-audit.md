@@ -5,7 +5,7 @@ Compared the installed bridge's `ic-panda providers` IDs against [PandaCode's sa
 | Providers | Evidence and boundary |
 | --- | --- |
 | InstaBox | Native usage and start quota checks, REST access through `ic api`, CLI delegation, Worker lifecycle and experimental [runner pools](capacity.md). Worker lifecycle tested with simulated APIs. Paid guests have not been tested live. |
-| Kubernetes, Incus system containers and VMs | [Batch execution](platforms.md), independent of the PandaCode bridge. Contract-tested with stub clients. |
+| Kubernetes, Incus system containers and VMs | [Batch execution](platforms.md), independent of the PandaCode bridge. A [disposable Kubernetes cluster](../tests/kind-smoke) passed a restricted Job, non-root identity and token isolation checks. Incus has a separate [system container test](../tests/incus-smoke). VM execution still needs live validation. |
 | Kata, nerdctl and gVisor | Experimental local engines and remote host probes. Require live validation on a configured Linux host. |
 | Apple container | Native Linux ARM64. Two coordinated jobs and a private workspace test passed, followed by cleanup. |
 | Podman | Two rootless Linux x64 guests passed the [guest compatibility workflow](../.github/workflows/guests.yml), including cleanup. |
