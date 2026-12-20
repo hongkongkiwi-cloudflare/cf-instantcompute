@@ -10,6 +10,21 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 **Status** · Early release. InstaBox is the first compute adapter. GitHub-hosted runners are available as a CI fallback. The self-managed runner controller is experimental. Automated tests use simulated provider responses.
 
+## GitHub App runners
+
+Install your own [InstantCompute GitHub App](docs/runners.md) once for trusted private repositories. Then request a fresh machine directly in your workflow.
+
+```yaml
+jobs:
+  test:
+    runs-on: instantcompute-medium
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+```
+
+The coordinator receives a signed job event, checks capacity, registers a one-job runner and deletes its machine after completion. No preliminary routing job is required. For public repositories or automatic GitHub-hosted fallback use the [routing Action](#github-actions).
+
 ## Quick start
 
 Use a recent Git with SHA-256 repository support. Install [stable Rust](https://rustup.rs/) and the [InstaBox CLI](https://instabox.sh/docs/quickstart). The latter is needed for machine commands. The router and API client can run on their own.

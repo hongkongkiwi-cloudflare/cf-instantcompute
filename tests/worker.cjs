@@ -45,8 +45,9 @@ const mf = new Miniflare({
     }),
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
-    GITHUB_REPOSITORY: "org/repo",
-    RUNNER_TOKEN: "runner",
+    GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
+    GH_APP_ID: "123",
+    GH_APP_KEY: privateKey.export({type:"pkcs1",format:"pem"}),
     WEBHOOK_SECRET: "mock-secret",
   },
   outboundService: async (req) => {
@@ -71,21 +72,31 @@ const mf = new Miniflare({
       return Response.json({ machineId: "m", id: "op" });
     if (path === "/v1/operations/op")
       return Response.json({ state: "succeeded" });
-    if (path.endsWith("/generate-jitconfig"))
+    if (path === "/app/installations/42/access_tokens") {
+      const [h,p,s] = req.headers.get("Authorization").slice(7).split(".");
+      assert(crypto.verify("RSA-SHA256",Buffer.from(h+"."+p),publicKey,Buffer.from(s,"base64url")));
+      assert.equal(JSON.parse(Buffer.from(p,"base64url")).iss,123);
+      assert.deepEqual(await req.json(),{repository_ids:[7]});
+      return Response.json({token:"short-lived"});
+    }
+    if (path.endsWith("/generate-jitconfig")) {
+      assert.equal(req.headers.get("Authorization"),"Bearer short-lived");
+      assert.deepEqual((await req.json()).labels,["instantcompute-medium"]);
       return Response.json({ encoded_jit_config: "mock-config" });
+    }
     if (path.endsWith("/exec")) return Response.json({ exitCode: 0 });
     if (req.method === "DELETE") return Response.json({ id: "del" });
     return new Response("", { status: 404 });
   },
 });
-async function webhook(action) {
+async function webhook(action,id=7,priv=true) {
   const body = JSON.stringify({
     action,
-    repository: { full_name: "org/repo", private: true },
+    installation:{id:42}, repository: { id, full_name: "org/repo", private: priv },
     workflow_job: {
       id: 123,
       runner_name: "ic-123",
-      labels: ["cf-instantcompute"],
+      labels: ["instantcompute-medium"],
     },
   });
   return (
@@ -126,6 +137,8 @@ async function main() {
     2,
   );
   n = 10;
+  assert.equal(await webhook("queued",8),"ignored");
+  assert.equal(await webhook("queued",7,false),"ignored");
   assert.equal(await webhook("queued"), "accepted");
   assert.equal(await webhook("queued"), "duplicate");
   await new Promise((r) => setTimeout(r, 12000));

@@ -1,17 +1,48 @@
-//! Opt-in scale-out for a single private, trusted repository per deployment.
+//! Opt-in scale-out for explicitly trusted private repositories.
 use super::*;
 use std::collections::BTreeMap;
 type Jobs = BTreeMap<String, Value>;
 const LABEL: &str = "cf-instantcompute";
 impl Scheduler {
     pub(super) async fn github(&self, event: Value) -> Result<Response> {
-        let repo = self.env.var("GITHUB_REPOSITORY")?.to_string();
         let job = &event["workflow_job"];
-        if event["repository"]["full_name"] != repo
-            || event["repository"]["private"] != true
-            || !job["labels"]
-                .as_array()
-                .is_some_and(|l| l.iter().any(|v| v == LABEL))
+        let repository = &event["repository"];
+        let Some(repo) = repository["full_name"].as_str() else {
+            return Response::ok("ignored");
+        };
+        if repository["private"] != true {
+            return Response::ok("ignored");
+        }
+        let Some(label) = job["labels"]
+            .as_array()
+            .filter(|v| v.len() == 1)
+            .and_then(|v| v[0].as_str())
+        else {
+            return Response::ok("ignored");
+        };
+        let (cpus, mem) = match label {
+            LABEL
+            | "instantcompute"
+            | "instantcompute-medium"
+            | "instantcompute-instabox-medium" => (4, 8192),
+            "instantcompute-small" => (2, 4096),
+            "instantcompute-large" => (8, 16384),
+            _ => return Response::ok("ignored"),
+        };
+        let mut install = None;
+        let mut group = None;
+        if let Ok(targets) = self.env.secret("GH_TARGETS") {
+            let targets: Value = serde_json::from_str(&targets.to_string())?;
+            let target = &targets[repo];
+            install = event["installation"]["id"].as_u64();
+            if install.is_none() || !target["id"].is_u64() || target["id"] != repository["id"] {
+                return Response::ok("ignored");
+            }
+            group = target["group"].as_u64();
+        } else if !self
+            .env
+            .var("GITHUB_REPOSITORY")
+            .is_ok_and(|s| s.to_string() == repo)
         {
             return Response::ok("ignored");
         }
@@ -26,7 +57,7 @@ impl Scheduler {
                 if jobs.contains_key(&name) {
                     return Response::ok("duplicate");
                 }
-                jobs.insert(name, json!({"phase":"waiting","expires":now()+900}));
+                jobs.insert(name, json!({"phase":"waiting","expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
             }
             Some("completed") => {
                 if let Some(j) = jobs.get_mut(&name)
@@ -38,7 +69,12 @@ impl Scheduler {
                     store.put("jobs", jobs).await?;
                     return Response::ok("cancelled");
                 };
-                if let Some(v) = jobs.get_mut(target) {
+                if let Some(v) = jobs.get_mut(target)
+                    && (v["repo"] == repo
+                        || (group.is_some()
+                            && v["group"].as_u64() == group
+                            && v["installation"].as_u64() == install))
+                {
                     v["phase"] = json!("delete")
                 }
             }
@@ -51,6 +87,12 @@ impl Scheduler {
     pub(super) async fn advance(&self, pool: &Pool) -> Result<bool> {
         let store = self.state.storage();
         let mut jobs: Jobs = store.get("jobs").await?.unwrap_or_default();
+        if let Some(j) = jobs
+            .values()
+            .find(|j| j["phase"] == "waiting" && j["expires"].as_u64().unwrap_or(0) <= now())
+        {
+            github::failure(&self.env, j, "No eligible capacity within 15 minutes").await;
+        }
         jobs.retain(|_, j| j["expires"].as_u64().unwrap_or(0) > now());
         // Persist the selected account before creation. An interrupted alarm can
         // replay exactly the same request on that account with the same key.
@@ -58,7 +100,9 @@ impl Scheduler {
         if let Some((name, j)) = jobs.iter_mut().find(|(_, j)| j["phase"] == "waiting") {
             pending = true;
             if let Some(choice) = self.choose(pool, &Filter::default(), false).await? {
-                *j = json!({"phase":"creating","account":choice.account,"expires":now()+3600});
+                j["phase"] = json!("creating");
+                j["account"] = json!(choice.account);
+                j["expires"] = json!(now() + 3600);
                 console_log!("reserved runner for {}", name);
                 store.put("jobs", &jobs).await?;
             }
@@ -75,7 +119,7 @@ impl Scheduler {
                 continue;
             };
             if j["phase"] == "creating" {
-                let body = json!({"name":name,"templateId":"ci","deleteAfterSeconds":3600,"autoSuspendAfterSeconds":0,"vault":false,"secrets":[]});
+                let body = json!({"name":name,"templateId":"ci","vcpus":j["cpus"],"memMiB":j["mem"],"deleteAfterSeconds":3600,"autoSuspendAfterSeconds":0,"vault":false,"secrets":[]});
                 match api(
                     &self.env,
                     a,
@@ -93,6 +137,7 @@ impl Scheduler {
                     }
                     Err(e) => {
                         console_error!("runner create {} failed: {}", name, e);
+                        github::failure(&self.env, j, "Machine creation failed").await;
                         j["phase"] = json!("done")
                     }
                 }
@@ -132,14 +177,18 @@ impl Scheduler {
             };
             match status["state"].as_str() {
                 Some("succeeded") => {
-                    if self.start(a, machine, name).await.is_ok() {
+                    if self.start(a, machine, name, j).await.is_ok() {
                         j["phase"] = json!("running")
                     } else {
                         console_error!("runner launch failed for {}", name);
+                        github::failure(&self.env, j, "Runner launch failed").await;
                         j["phase"] = json!("delete")
                     }
                 }
-                Some("failed") => j["phase"] = json!("delete"),
+                Some("failed") => {
+                    github::failure(&self.env, j, "Machine boot failed").await;
+                    j["phase"] = json!("delete")
+                }
                 _ => {}
             }
         }
@@ -149,27 +198,24 @@ impl Scheduler {
         }
         Ok(pending)
     }
-    async fn start(&self, a: &Account, machine: &str, name: &str) -> Result<()> {
-        let repo = self.env.var("GITHUB_REPOSITORY")?.to_string();
-        let headers = Headers::new();
-        headers.set(
-            "Authorization",
-            &format!("Bearer {}", self.env.secret("RUNNER_TOKEN")?),
-        )?;
-        headers.set("Content-Type", "application/json")?;
-        headers.set("User-Agent", "cf-instantcompute")?;
-        let body = json!({"name":name,"runner_group_id":1,"labels":["self-hosted","linux","x64",LABEL],"work_folder":"_work"});
-        let mut init = RequestInit::new();
-        init.with_method(Method::Post)
-            .with_headers(headers)
-            .with_redirect(RequestRedirect::Manual)
-            .with_body(Some(body.to_string().into()));
-        let url = format!("https://api.github.com/repos/{repo}/actions/runners/generate-jitconfig");
-        let res: Value = Fetch::Request(Request::new_with_init(&url, &init)?)
-            .send()
-            .await?
-            .json()
-            .await?;
+    async fn start(&self, a: &Account, machine: &str, name: &str, j: &Value) -> Result<()> {
+        let repo = j["repo"]
+            .as_str()
+            .ok_or_else(|| Error::RustError("missing repository".into()))?;
+        let group = j["group"].as_u64();
+        let scope = if group.is_some() {
+            format!("orgs/{}", repo.split('/').next().unwrap())
+        } else {
+            format!("repos/{repo}")
+        };
+        let body = json!({"name":name,"runner_group_id":group.unwrap_or(1),"labels":[j["label"]],"work_folder":"_work"});
+        let res = github::request(
+            &self.env,
+            j,
+            &format!("{scope}/actions/runners/generate-jitconfig"),
+            body,
+        )
+        .await?;
         let jit = res["encoded_jit_config"]
             .as_str()
             .ok_or_else(|| Error::RustError("GitHub rejected registration".into()))?;

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use worker::*;
 mod auth;
+mod github;
 mod runners;
 
 fn now() -> u64 {

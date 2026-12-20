@@ -1,3 +1,4 @@
+mod github;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use ic_core::*;
@@ -29,6 +30,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Register and configure a GitHub App
+    #[command(subcommand)]
+    Github(github::Github),
     /// Register a workspace by environment variable name
     Add {
         name: String,
@@ -296,6 +300,10 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Github(cmd) => {
+            github::run(cmd, cli.coordinator.as_deref(), &c)?;
+            0
+        }
         Cmd::Add {
             name,
             key_env,
