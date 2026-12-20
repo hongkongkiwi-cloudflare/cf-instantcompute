@@ -1,0 +1,182 @@
+// Enable getrandom's browser backend for RSA on wasm32.
+use futures::lock::Mutex;
+use getrandom as _;
+use ic_core::*;
+use serde_json::{Value, json};
+use std::time::Duration;
+use worker::*;
+mod auth;
+mod runners;
+
+fn now() -> u64 {
+    Date::now().as_millis() / 1000
+}
+fn config(env: &Env) -> Result<Pool> {
+    let pool: Pool = serde_json::from_str(&env.var("POOL")?.to_string())?;
+    pool.validate().map_err(|s| Error::RustError(s.into()))?;
+    Ok(pool)
+}
+#[event(fetch)]
+pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
+    if req.path() == "/health" {
+        return Response::ok("ok");
+    }
+    if req.method() != Method::Post {
+        return Response::error("POST required", 405);
+    }
+    match req.path().as_str() {
+        "/github" => {
+            let sig = req
+                .headers()
+                .get("X-Hub-Signature-256")?
+                .unwrap_or_default();
+            let Ok(secret) = env.secret("WEBHOOK_SECRET") else {
+                return Response::error("webhook disabled", 404);
+            };
+            let bytes = req.bytes().await?;
+            if !auth::signed(&secret.to_string(), &bytes, &sig) {
+                return Response::error("invalid signature", 401);
+            }
+            if req.headers().get("X-GitHub-Event")?.as_deref() != Some("workflow_job") {
+                return Response::ok("ignored");
+            }
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post).with_body(Some(
+                String::from_utf8(bytes)
+                    .map_err(|_| Error::RustError("invalid body".into()))?
+                    .into(),
+            ));
+            req = Request::new_with_init("https://internal/github", &init)?;
+        }
+        "/reserve" | "/preview" => {
+            let header = req.headers().get("Authorization")?.unwrap_or_default();
+            let token = header.strip_prefix("Bearer ").unwrap_or("");
+            if token.is_empty()
+                || !(env.secret("IC_TOKEN").is_ok_and(|s| s.to_string() == token)
+                    || auth::oidc(&env, token).await.is_some())
+            {
+                return Response::error("unauthorized", 401);
+            }
+        }
+        _ => return Response::error("unknown route", 404),
+    }
+    env.durable_object("SCHEDULER")?
+        .id_from_name("pool")?
+        .get_stub()?
+        .fetch_with_request(req)
+        .await
+}
+
+async fn api(
+    env: &Env,
+    a: &Account,
+    path: &str,
+    method: Method,
+    body: Option<Value>,
+    id: Option<&str>,
+) -> Result<Value> {
+    let mut init = RequestInit::new();
+    let headers = Headers::new();
+    headers.set("X-API-Key", &env.secret(&a.key_env)?.to_string())?;
+    if let Some(id) = id {
+        headers.set("Idempotency-Key", id)?
+    }
+    if method == Method::Delete {
+        headers.set("X-Confirm-Delete", path.rsplit('/').next().unwrap())?
+    }
+    if let Some(body) = body {
+        headers.set("Content-Type", "application/json")?;
+        init.with_body(Some(body.to_string().into()));
+    }
+    init.with_headers(headers)
+        .with_method(method)
+        .with_redirect(RequestRedirect::Manual);
+    let mut res = Fetch::Request(Request::new_with_init(&a.provider.endpoint(path), &init)?)
+        .send()
+        .await?;
+    if !(200..300).contains(&res.status_code()) {
+        return Err(Error::RustError(format!(
+            "InstaBox HTTP {}",
+            res.status_code()
+        )));
+    }
+    res.json().await
+}
+
+#[durable_object]
+pub struct Scheduler {
+    state: State,
+    env: Env,
+    gate: Mutex<()>,
+}
+impl Scheduler {
+    async fn leases(&self) -> Result<Vec<Lease>> {
+        let mut leases = self
+            .state
+            .storage()
+            .get::<Vec<Lease>>("leases")
+            .await?
+            .unwrap_or_default();
+        leases.retain(|l| l.expires > now());
+        Ok(leases)
+    }
+    async fn choose(&self, pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
+        let usage = futures::future::join_all(pool.accounts.iter().map(|a| async move {
+            let v = api(&self.env, a, "usage", Method::Get, None, None)
+                .await
+                .ok()?;
+            a.provider.capacity(&v)
+        }))
+        .await;
+        let mut leases = self.leases().await?;
+        let result = pool.select(f, &usage, &leases);
+        if let Some(choice) = &result
+            && !dry
+        {
+            leases.push(Lease {
+                account: choice.account.clone(),
+                expires: now() + 60,
+            });
+            let store = self.state.storage();
+            store.put("leases", leases).await?;
+            if store.get_alarm().await?.is_none() {
+                store.set_alarm(Duration::from_secs(61)).await?;
+            }
+        }
+        Ok(result)
+    }
+}
+impl DurableObject for Scheduler {
+    fn new(state: State, env: Env) -> Self {
+        Self {
+            state,
+            env,
+            gate: Mutex::new(()),
+        }
+    }
+    async fn fetch(&self, mut req: Request) -> Result<Response> {
+        let _guard = self.gate.lock().await;
+        let pool = config(&self.env)?;
+        if req.path() == "/github" {
+            return self.github(req.json().await?).await;
+        }
+        let f = match req.json::<Filter>().await {
+            Ok(f) => f,
+            Err(_) => return Response::error("invalid filter", 400),
+        };
+        Response::from_json(&self.choose(&pool, &f, req.path() == "/preview").await?)
+    }
+    async fn alarm(&self) -> Result<Response> {
+        let _guard = self.gate.lock().await;
+        let store = self.state.storage();
+        let leases = self.leases().await?;
+        store.put("leases", &leases).await?;
+        let pending = self.advance(&config(&self.env)?).await?;
+        if pending || !leases.is_empty() {
+            store
+                .set_alarm(Duration::from_secs(if pending { 5 } else { 60 }))
+                .await?;
+        }
+        Response::ok("ok")
+    }
+}

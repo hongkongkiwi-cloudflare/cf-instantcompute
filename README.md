@@ -1,0 +1,136 @@
+# cf-instantcompute
+
+[![CI](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/actions/workflows/ci.yml/badge.svg)](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/actions/workflows/ci.yml)
+
+**Choose where a job runs before it spends a start.** `ic` is a Rust CLI and GitHub Action for routing work across authorized compute workspaces. Run it locally, or deploy the optional Cloudflare Worker when several repositories compete for the same capacity.
+
+[Quick start](#quick-start) · [GitHub Actions](#github-actions) · [Cloudflare setup](docs/cloudflare.md) · [Ephemeral runners](docs/runners.md) · [Development](CONTRIBUTING.md)
+
+Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489 starts, one more test job fits. At 490, the Action sends the job to `ubuntu-latest`. The CLI leaves an existing machine where it is, so you can still inspect it, download artifacts or delete it.
+
+**Status** · Early release. InstaBox is the first compute adapter. GitHub-hosted runners are available as a CI fallback. The self-managed runner controller is experimental. Automated tests use simulated provider responses.
+
+## Quick start
+
+Install [stable Rust](https://rustup.rs/) and the [InstaBox CLI](https://instabox.sh/docs/quickstart). The latter is needed for machine commands. The router and API client can run on their own.
+
+```sh
+cargo install --locked --git https://github.com/hongkongkiwi-cloudflare/cf-instantcompute cf-instantcompute
+ic --help
+ic add primary IB_PRIMARY --runner instabox-medium --reserve 10
+ic accounts
+```
+
+Set `IB_PRIMARY` in your shell using your secret manager. It should contain a [workspace API key](https://instabox.sh/docs/security/api-keys). The config stores the variable name only. Start with `machines:read` for routing. Use a separate key with the required write and deletion scopes for provisioning.
+
+```sh
+ic doctor
+ic status
+ic route --dry-run
+ic route --runner --dry-run
+```
+
+These commands create no machines. For an offline check, leave the key unset and run `ic route --runner`. The last line on stdout should be `ubuntu-latest`.
+
+**Before starting machines**, set the workspace's extra starts policy to **Blocked** in InstaBox Billing. The scheduler skips workspaces that allow paid extra starts, even when the next one is currently included. This protects against another client consuming the final start between the quota check and creation. Compute, storage, network and fallback runner charges can still apply. See [InstaBox limits](https://instabox.sh/docs/account/limits#starts).
+
+## Run a command or keep a machine
+
+```sh
+# One disposable box. The command's exit status reaches your shell.
+ic run --timeout 5m -- 'uname -a'
+
+# Keep a named machine across commands.
+ic create --name build-42
+ic exec build-42 -- 'mkdir -p /tmp/project'
+ic push build-42 . /tmp/project
+ic exec build-42 -- 'cd /tmp/project && ls'
+ic ssh build-42
+ic delete build-42 --yes
+```
+
+| Task | Command |
+| --- | --- |
+| Show quota windows as one JSON object per account | `ic status` or `ic usage` |
+| Choose a workspace | `ic route` |
+| Keep a specific workspace | `ic --account primary run -- 'pwd'` |
+| Inspect a machine | `ic get build-42` |
+| Manage its lifecycle | `ic suspend build-42`, `ic resume build-42`, `ic stop build-42` |
+| Copy files out | `ic pull build-42 /tmp/project ./artifacts` |
+| Use any native CLI command | `ic --account primary native snapshot ls --json` |
+| Call a JSON API endpoint | `ic --account primary api GET /v1/machines` |
+
+`ic create --name NAME` waits for confirmation, prints provider JSON and records the name in a local ownership file next to the config. Use unique names across workspaces. On another computer, or for machines created outside `ic`, supply `--account`. Fork and snapshot sources must be pinned when using multiple workspaces. The wrapper does not replicate disks, secrets or snapshots.
+
+For a write through `ic api`, supply a JSON body on stdin for POST, PATCH and PUT. Pass `--idempotency-key` for lifecycle changes and `--confirm-delete` for deletions that require confirmation. See the [upstream API schema](https://instabox.sh/docs/api-reference/openapi.yaml). **The `api` and `native` commands bypass routing and reservations.** Use them only with trusted arguments.
+
+## GitHub Actions
+
+Install the [InstaBox GitHub App](https://instabox.sh/docs/use-cases/ci) for the repository. Set the `IB_PRIMARY` Actions secret to a read-only workspace key. This example uses the [bundled pool](examples/pool.json) and needs no hosted coordinator.
+
+```yaml
+name: Tests
+on: [push]
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+    steps:
+      - uses: hongkongkiwi-cloudflare/cf-instantcompute@main
+        id: select
+        env:
+          IB_PRIMARY: ${{ secrets.IB_PRIMARY }}
+  test:
+    needs: route
+    runs-on: ${{ needs.route.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+```
+
+Pin the Action to a reviewed commit in production. The setup job consumes GitHub minutes. Local mode builds the Rust CLI from the Action checkout. [Hosted mode](docs/cloudflare.md) calls the Rust Worker directly, skips the build and supports GitHub OIDC.
+
+**One decision covers one start.** A matrix of 20 jobs needs 20 decisions to account for every start. GitHub locks in the runner label before steps run. A quota change after selection may still leave the job queued. A native InstaBox label selects a machine size on the linked installation. Changing an API key does not rebind that installation. Use the [experimental controller](docs/runners.md) for direct workspace placement.
+
+## Configure a pool
+
+`ic add` writes to `~/.config/instantcompute/pool.json`. Set `IC_CONFIG` or use `--config` to choose another file. Here is an example with two independently addressable workspaces.
+
+```json
+{
+  "strategy": "balanced",
+  "pooling_approved": false,
+  "accounts": [
+    {"name": "primary", "provider": "instabox", "key_env": "IB_PRIMARY", "reserve": 10, "runner": "instabox-medium"},
+    {"name": "builds", "provider": "instabox", "key_env": "IB_BUILDS", "reserve": 5}
+  ]
+}
+```
+
+With multiple accounts, routing requires `--account` or `IC_ACCOUNT` by default. Only enable `pooling_approved` for a pool your provider authorizes. [InstaBox terms §2(b)](https://instabox.sh/terms) restrict quota circumvention. The flag records your decision and grants no provider permissions. Configure each workspace once. Two keys for the same workspace share capacity.
+
+### How a decision works
+
+1. Read live usage from `GET /v1/usage`. Skip missing credentials, unhealthy responses, blocked starts and incomplete quota data.
+2. Subtract pending reservations from minute, hour and day headroom. Subtract the configured reserve from the day. Any exhausted window rules the account out.
+3. **Balanced** ranks accounts by their tightest remaining percentage. **Priority** picks the first eligible account. **Cheapest** currently breaks ties in config order because all eligible starts cost zero. It does not estimate runtime costs.
+4. Runner requests consider only accounts with a unique configured runner label. If none fit, the Action returns its `fallback` input, defaulting to `ubuntu-latest`. A CLI compute request fails without starting anything.
+5. A confirmed create rate refusal can try another approved workspace. A timeout or a failed test never triggers a second execution. Check `ic --account NAME native ls` after an ambiguous create.
+
+## Which setup fits?
+
+| Use case | Start here | What you operate |
+| --- | --- | --- |
+| Developer shell or a single build script | Local CLI | Config and environment variables |
+| Native GitHub Actions with a fallback | Composite Action | One routing job |
+| Shared capacity across repositories | [Worker and Durable Object](docs/cloudflare.md) | One Worker deployment per pool |
+| A dedicated `runs-on: cf-instantcompute` label | [Ephemeral controller](docs/runners.md) | Worker, webhook and registration credentials |
+
+Local routing is advisory. Only clients using the same Worker share reservations. A reservation lasts 60 seconds, so a recently consumed start may be counted twice briefly. Starts made outside the coordinator and delayed CI jobs can race. Keep the provider's billing policy in force.
+
+## Project boundaries
+
+This is an independent integration. It does not provide an InstaBox service or sell access to machines. The [shared Rust crate](core/src/lib.rs) owns placement decisions, the [CLI](src/main.rs) owns local execution and the [Worker](worker/src/lib.rs) owns shared reservations. See [adding a provider](CONTRIBUTING.md#adding-a-provider) for the extension points.

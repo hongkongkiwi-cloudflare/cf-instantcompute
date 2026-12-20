@@ -1,0 +1,13 @@
+{
+  "strategy": "balanced",
+  "pooling_approved": false,
+  "accounts": [
+    {
+      "name": "primary",
+      "provider": "instabox",
+      "key_env": "IB_PRIMARY",
+      "reserve": 10,
+      "runner": "instabox-medium"
+    }
+  ]
+}

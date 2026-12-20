@@ -1,0 +1,17 @@
+name = "cf-instantcompute"
+main = "build/index.js"
+compatibility_date = "2026-01-01"
+
+[build]
+command = "worker-build --release --no-opt"
+
+[[durable_objects.bindings]]
+name = "SCHEDULER"
+class_name = "Scheduler"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Scheduler"]
+
+[vars]
+POOL = '{"accounts":[{"name":"primary","key_env":"IB_PRIMARY","runner":"instabox-medium","reserve":10}]}'

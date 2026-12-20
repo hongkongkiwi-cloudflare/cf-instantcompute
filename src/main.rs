@@ -1,0 +1,408 @@
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use ic_core::*;
+use reqwest::blocking::Client;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Route compute jobs across authorized workspaces",
+    after_help = "Forwarded commands: run, create, fork, get, exec, ssh, push, pull, files, start, stop, suspend, resume, pause, wake, rm, delete. Use ic native for everything else."
+)]
+struct Cli {
+    #[arg(long, env = "IC_CONFIG")]
+    config: Option<PathBuf>,
+    #[arg(long, env = "IC_ACCOUNT")]
+    account: Option<String>,
+    #[arg(long, env = "IC_COORDINATOR")]
+    coordinator: Option<String>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Register a workspace by environment variable name
+    Add {
+        name: String,
+        key_env: String,
+        #[arg(long)]
+        runner: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        reserve: u32,
+    },
+    /// List configured accounts without reading credentials
+    Accounts,
+    /// Fetch current quota windows and next start prices
+    #[command(alias = "usage")]
+    Status,
+    /// Check CLI and live quota access
+    Doctor,
+    /// Select a workspace or a GitHub runner
+    Route {
+        #[arg(long)]
+        runner: bool,
+        #[arg(long, default_value = "ubuntu-latest")]
+        fallback: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Call a provider API under /v1 with an optional JSON request body on stdin
+    Api {
+        method: String,
+        path: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        confirm_delete: Option<String>,
+    },
+    /// Delegate an arbitrary command to the pinned provider
+    Native {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Run a one-shot job, create a machine or operate on an existing machine
+    #[command(external_subcommand)]
+    Forward(Vec<String>),
+}
+fn read<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T> {
+    if !p.try_exists()? {
+        return Ok(T::default());
+    }
+    Ok(serde_json::from_slice(&fs::read(p)?)?)
+}
+fn save<T: serde::Serialize>(p: &Path, v: &T) -> Result<()> {
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    Ok(fs::rename(tmp, p)?)
+}
+fn lock(path: &Path) -> Result<fs::File> {
+    let f = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path.with_extension("lock"))?;
+    fs2::FileExt::lock_exclusive(&f)?;
+    Ok(f)
+}
+fn key(a: &Account) -> Result<String> {
+    let v = env::var(&a.key_env).with_context(|| format!("missing {}", a.key_env))?;
+    ensure!(!v.trim().is_empty(), "empty {}", a.key_env);
+    Ok(v)
+}
+fn usage(c: &Client, a: &Account) -> Result<Capacity> {
+    let res = c
+        .get(a.provider.endpoint("usage"))
+        .header("X-API-Key", key(a)?)
+        .send()?
+        .error_for_status()?;
+    a.provider
+        .capacity(&res.json()?)
+        .context("missing cost.starts")
+}
+fn select(cli: &Cli, c: &Client, pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
+    if let Some(url) = &cli.coordinator {
+        ensure!(
+            url.starts_with("https://") || url.starts_with("http://127.0.0.1:"),
+            "coordinator requires HTTPS"
+        );
+        let token = env::var("IC_TOKEN").context("missing IC_TOKEN")?;
+        let path = if dry { "preview" } else { "reserve" };
+        return Ok(c
+            .post(format!("{}/{path}", url.trim_end_matches('/')))
+            .bearer_auth(token)
+            .json(f)
+            .send()?
+            .error_for_status()?
+            .json()?);
+    }
+    ensure!(!pool.accounts.is_empty(), "no accounts configured");
+    ensure!(
+        pool.accounts.len() == 1 || pool.pooling_approved || f.account.is_some(),
+        "select --account or configure approved pooling"
+    );
+    let capacities = pool
+        .accounts
+        .iter()
+        .map(|a| {
+            if f.account.as_ref().is_some_and(|n| n != &a.name) {
+                return None;
+            }
+            usage(c, a)
+                .map_err(|e| eprintln!("{} unavailable: {e}", a.name))
+                .ok()
+        })
+        .collect::<Vec<_>>();
+    Ok(pool.select(f, &capacities, &[]))
+}
+fn account<'a>(pool: &'a Pool, name: Option<&str>) -> Result<&'a Account> {
+    if name.is_none() && pool.accounts.len() == 1 {
+        return Ok(&pool.accounts[0]);
+    }
+    pool.accounts
+        .iter()
+        .find(|a| Some(a.name.as_str()) == name)
+        .context("unknown workspace or missing --account")
+}
+fn native(a: &Account, args: &[String], pool: &Pool) -> Result<Command> {
+    let mut cmd = Command::new(match a.provider {
+        Provider::Instabox => "instabox",
+    });
+    for other in &pool.accounts {
+        cmd.env_remove(&other.key_env);
+    }
+    cmd.env_remove("IC_TOKEN")
+        .env("INSTABOX_API_KEY", key(a)?)
+        .args(args);
+    Ok(cmd)
+}
+fn exit(s: std::process::ExitStatus) -> i32 {
+    s.code().unwrap_or(1)
+}
+fn forward(cli: &Cli, c: &Client, pool: &Pool, path: &Path, args: &[String]) -> Result<i32> {
+    let op = args[0].as_str();
+    let state = path.with_extension("machines.json");
+    let creating = matches!(op, "run" | "create" | "fork");
+    let mut filter = Filter {
+        account: cli.account.clone(),
+        ..Default::default()
+    };
+    if creating {
+        let named = args
+            .windows(2)
+            .find(|v| v[0] == "--name")
+            .map(|v| v[1].clone());
+        if op == "create" {
+            ensure!(
+                !args.iter().any(|a| a == "--no-wait"),
+                "create must wait for confirmation"
+            );
+            ensure!(named.is_some(), "use create --name NAME")
+        }
+        if op == "fork"
+            || args
+                .iter()
+                .take_while(|v| *v != "--")
+                .any(|v| v == "--snapshot" || v == "--from")
+        {
+            filter.account = Some(account(pool, cli.account.as_deref())?.name.clone())
+        }
+        loop {
+            let choice =
+                select(cli, c, pool, &filter, false)?.context("no eligible included capacity")?;
+            ensure!(
+                !filter.exclude.contains(&choice.account),
+                "coordinator repeated refused account"
+            );
+            let a = account(pool, Some(&choice.account))?;
+            eprintln!("ic: {}", a.name);
+            ensure!(
+                filter.account.as_ref().is_none_or(|p| p == &a.name),
+                "coordinator changed pinned account"
+            );
+            if op != "create" {
+                return Ok(exit(native(a, args, pool)?.status()?));
+            }
+            let name = named.as_ref().unwrap();
+            let _guard = lock(&state)?;
+            let mut owners: BTreeMap<String, String> = read(&state)?;
+            ensure!(!owners.contains_key(name), "name already tracked");
+            let out = native(a, args, pool)?.arg("--json").output()?;
+            let body: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            if !out.status.success()
+                && body["error"]["code"] == "rate_limited"
+                && body["error"]["operationId"].is_null()
+                && filter.account.is_none()
+                && pool.pooling_approved
+                && pool.accounts.len() > filter.exclude.len() + 1
+            {
+                filter.exclude.push(a.name.clone());
+                continue;
+            }
+            use std::io::Write;
+            std::io::stdout().write_all(&out.stdout)?;
+            std::io::stderr().write_all(&out.stderr)?;
+            if out.status.success() {
+                owners.insert(name.clone(), a.name.clone());
+                save(&state, &owners)?
+            }
+            return Ok(exit(out.status));
+        }
+    }
+    ensure!(
+        matches!(
+            op,
+            "exec"
+                | "ssh"
+                | "get"
+                | "start"
+                | "stop"
+                | "suspend"
+                | "resume"
+                | "rm"
+                | "delete"
+                | "push"
+                | "pull"
+                | "files"
+                | "wake"
+                | "pause"
+        ),
+        "use ic native for other commands"
+    );
+    let name = args.get(1).context("missing machine name")?;
+    let owners: BTreeMap<String, String> = read(&state)?;
+    let a = account(
+        pool,
+        cli.account
+            .as_ref()
+            .or(owners.get(name))
+            .map(String::as_str),
+    )?;
+    ensure!(
+        owners.get(name).is_none_or(|owner| owner == &a.name),
+        "tracked machine belongs to a different workspace"
+    );
+    let mut argv = args.to_vec();
+    if op == "delete" {
+        argv[0] = "rm".into()
+    }
+    let result = native(a, &argv, pool)?.status()?;
+    if argv[0] == "rm" && result.success() {
+        let _guard = lock(&state)?;
+        let mut owners: BTreeMap<String, String> = read(&state)?;
+        if owners.get(name) == Some(&a.name) {
+            owners.remove(name);
+            save(&state, &owners)?
+        }
+    }
+    Ok(exit(result))
+}
+fn main() -> Result<std::process::ExitCode> {
+    let cli = Cli::parse();
+    let path = cli.config.clone().unwrap_or_else(|| {
+        PathBuf::from(env::var_os("HOME").unwrap_or_default())
+            .join(".config/instantcompute/pool.json")
+    });
+    let mut pool: Pool = read(&path)?;
+    pool.validate().map_err(anyhow::Error::msg)?;
+    let c = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let code = match &cli.command {
+        Cmd::Add {
+            name,
+            key_env,
+            runner,
+            reserve,
+        } => {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?
+            }
+            let _guard = lock(&path)?;
+            pool = read(&path)?;
+            pool.accounts.push(Account {
+                name: name.clone(),
+                provider: Provider::Instabox,
+                key_env: key_env.clone(),
+                runner: runner.clone(),
+                reserve: *reserve,
+            });
+            pool.validate().map_err(anyhow::Error::msg)?;
+            save(&path, &pool)?;
+            0
+        }
+        Cmd::Accounts => {
+            println!("{}", serde_json::to_string_pretty(&pool)?);
+            0
+        }
+        Cmd::Doctor | Cmd::Status => {
+            ensure!(!pool.accounts.is_empty(), "no accounts configured");
+            if matches!(cli.command, Cmd::Doctor) {
+                ensure!(
+                    Command::new("instabox")
+                        .arg("--version")
+                        .status()?
+                        .success(),
+                    "install instabox"
+                )
+            }
+            let mut failed = false;
+            for a in &pool.accounts {
+                match usage(&c, a) {
+                    Ok(v) => println!(
+                        "{}",
+                        json!({"account":a.name,"capacity":v,"eligible":v.score(a.reserve,0).is_some()})
+                    ),
+                    Err(e) => {
+                        failed = true;
+                        eprintln!("{}: {e}", a.name)
+                    }
+                }
+            }
+            i32::from(failed)
+        }
+        Cmd::Route {
+            runner,
+            fallback,
+            dry_run,
+        } => {
+            let f = Filter {
+                account: cli.account.clone(),
+                runner: *runner,
+                ..Default::default()
+            };
+            let choice = select(&cli, &c, &pool, &f, *dry_run);
+            if *runner {
+                let label = choice
+                    .unwrap_or_else(|e| {
+                        eprintln!("ic: {e}");
+                        None
+                    })
+                    .and_then(|v| v.runner)
+                    .unwrap_or_else(|| fallback.clone());
+                ensure!(valid_label(&label), "invalid label");
+                println!("{label}")
+            } else {
+                println!("{}", choice?.context("no eligible capacity")?.account)
+            }
+            0
+        }
+        Cmd::Native { args } => {
+            exit(native(account(&pool, cli.account.as_deref())?, args, &pool)?.status()?)
+        }
+        Cmd::Forward(args) => forward(&cli, &c, &pool, &path, args)?,
+        Cmd::Api {
+            method,
+            path,
+            idempotency_key,
+            confirm_delete,
+        } => {
+            let a = account(&pool, cli.account.as_deref())?;
+            ensure!(path.starts_with("/v1/"), "expected /v1/ path");
+            let mut r = c
+                .request(method.parse()?, a.provider.endpoint(&path[4..]))
+                .header("X-API-Key", key(a)?);
+            if let Some(k) = idempotency_key {
+                r = r.header("Idempotency-Key", k)
+            }
+            if let Some(k) = confirm_delete {
+                r = r.header("X-Confirm-Delete", k)
+            }
+            if matches!(method.as_str(), "POST" | "PATCH" | "PUT") {
+                r = r.json(&serde_json::from_reader::<_, Value>(std::io::stdin())?)
+            }
+            let res = r.send()?;
+            let ok = res.status().is_success();
+            println!("{}", res.text()?);
+            i32::from(!ok)
+        }
+    };
+    Ok(std::process::ExitCode::from(code as u8))
+}

@@ -1,0 +1,9 @@
+/target
+/worker/build
+.wrangler/
+.env*
+.dev.vars*
+*.local.json
+*.machines.json
+*.machines.lock
+pool.lock

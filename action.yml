@@ -1,0 +1,30 @@
+name: InstantCompute
+description: Reserve an eligible runner or choose a fallback before a job queues
+inputs:
+  coordinator:
+    description: HTTPS Worker URL. Leave empty for local Rust CLI routing.
+    default: ''
+  token:
+    description: Worker token. Omit to request a GitHub OIDC token.
+    default: ''
+  fallback:
+    description: Runner label when no capacity is available
+    default: ubuntu-latest
+  config:
+    description: Local pool JSON path relative to workspace (trusted workflows only)
+    default: ''
+outputs:
+  runner:
+    description: Single runner label for runs-on
+    value: ${{ steps.route.outputs.runner }}
+runs:
+  using: composite
+  steps:
+    - id: route
+      shell: bash
+      env:
+        IC_COORDINATOR: ${{ inputs.coordinator }}
+        IC_TOKEN: ${{ inputs.token }}
+        IC_FALLBACK: ${{ inputs.fallback }}
+        POOL_PATH: ${{ inputs.config }}
+      run: bash "$GITHUB_ACTION_PATH/route.sh"

@@ -1,0 +1,141 @@
+const { Miniflare, Response } = require("miniflare");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+});
+const key = { ...publicKey.export({ format: "jwk" }), kid: "demo" };
+function oidc(aud) {
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const payload =
+    enc({ alg: "RS256", kid: "demo" }) +
+    "." +
+    enc({
+      nbf: now - 10,
+      exp: now + 60,
+      sub: "repo:org/repo:ref:refs/heads/main",
+      aud,
+      iss: "https://token.actions.githubusercontent.com",
+    });
+  return (
+    payload +
+    "." +
+    crypto
+      .sign("RSA-SHA256", Buffer.from(payload), privateKey)
+      .toString("base64url")
+  );
+}
+let n = 2;
+const seen = [];
+const mf = new Miniflare({
+  compatibilityDate: "2026-01-01",
+  modules: [
+    { type: "ESModule", path: "worker/build/index.js" },
+    { type: "CompiledWasm", path: "worker/build/index_bg.wasm" },
+  ],
+  durableObjects: { SCHEDULER: { className: "Scheduler", useSQLite: true } },
+  bindings: {
+    OIDC_SUBJECT: "repo:org/repo:ref:refs/heads/main",
+    OIDC_AUDIENCE: "https://ic",
+    POOL: JSON.stringify({
+      accounts: [
+        { name: "a", key_env: "WORKSPACE", runner: "instabox-medium" },
+      ],
+    }),
+    WORKSPACE: "mock",
+    IC_TOKEN: "fake",
+    GITHUB_REPOSITORY: "org/repo",
+    RUNNER_TOKEN: "runner",
+    WEBHOOK_SECRET: "mock-secret",
+  },
+  outboundService: async (req) => {
+    const path = new URL(req.url).pathname;
+    seen.push(req.method + " " + path);
+    if (path === "/.well-known/jwks") return Response.json({ keys: [key] });
+    if (path === "/v1/usage")
+      return Response.json({
+        cost: {
+          starts: {
+            extraStarts: "fail",
+            nextStartUSD: 0,
+            windows: ["day", "hour", "minute"].map((window) => ({
+              window,
+              used: 0,
+              included: n,
+            })),
+          },
+        },
+      });
+    if (path === "/v1/machines")
+      return Response.json({ machineId: "m", id: "op" });
+    if (path === "/v1/operations/op")
+      return Response.json({ state: "succeeded" });
+    if (path.endsWith("/generate-jitconfig"))
+      return Response.json({ encoded_jit_config: "mock-config" });
+    if (path.endsWith("/exec")) return Response.json({ exitCode: 0 });
+    if (req.method === "DELETE") return Response.json({ id: "del" });
+    return new Response("", { status: 404 });
+  },
+});
+async function webhook(action) {
+  const body = JSON.stringify({
+    action,
+    repository: { full_name: "org/repo", private: true },
+    workflow_job: {
+      id: 123,
+      runner_name: "ic-123",
+      labels: ["cf-instantcompute"],
+    },
+  });
+  return (
+    await mf.dispatchFetch("https://ic/github", {
+      method: "POST",
+      body,
+      headers: {
+        "X-GitHub-Event": "workflow_job",
+        "X-Hub-Signature-256":
+          "sha256=" +
+          crypto.createHmac("sha256", "mock-secret").update(body).digest("hex"),
+      },
+    })
+  ).text();
+}
+async function main() {
+  const preview = async (token) =>
+    mf.dispatchFetch("https://ic/preview", {
+      method: "POST",
+      body: "{}",
+      headers: { Authorization: "Bearer " + token },
+    });
+  assert.equal((await preview(oidc("wrong"))).status, 401);
+  assert.equal((await preview(oidc("https://ic"))).status, 200);
+  const responses = await Promise.all(
+    Array.from({ length: 8 }, async () => {
+      let r = await mf.dispatchFetch("https://ic/reserve", {
+        method: "POST",
+        body: "{}",
+        headers: { Authorization: "Bearer fake" },
+      });
+      return await r.text();
+    }),
+  );
+  assert(responses.every((v) => v === "null" || JSON.parse(v).account === "a"));
+  assert.equal(
+    responses.filter((x) => JSON.parse(x)?.account == "a").length,
+    2,
+  );
+  n = 10;
+  assert.equal(await webhook("queued"), "accepted");
+  assert.equal(await webhook("queued"), "duplicate");
+  await new Promise((r) => setTimeout(r, 12000));
+  assert.equal(await webhook("completed"), "accepted");
+  await new Promise((r) => setTimeout(r, 4500));
+  assert.equal(seen.filter((x) => x === "POST /v1/machines").length, 1);
+  assert(seen.includes("POST /v1/machines/m/exec"));
+  assert(seen.includes("DELETE /v1/machines/m"));
+}
+main().finally(async () => {
+  console.log(seen);
+  await mf.dispose();
+});
