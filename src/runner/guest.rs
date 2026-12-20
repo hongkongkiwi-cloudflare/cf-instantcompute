@@ -178,6 +178,13 @@ impl Controller<'_> {
     }
     fn exec(&self, machine: &str, body: Value, input: &str) -> Result<()> {
         ensure!(safe_id(machine), "invalid machine");
+        if self.host.provider == "boat" && self.host.shared.is_some() {
+            ensure!(
+                self.remote_status(machine, body, input)? == 0,
+                "Boat guest command failed"
+            );
+            return Ok(());
+        }
         if let Some(api) = self.sandbox() {
             return api.exec(
                 self,
@@ -201,6 +208,9 @@ impl Controller<'_> {
     }
     fn remote_status(&self, machine: &str, mut body: Value, input: &str) -> Result<i64> {
         ensure!(safe_id(machine), "invalid machine");
+        if self.host.provider == "boat" {
+            return sandbox::Sandbox::Boat.boat_status(self, machine, &boat_command(&body)?, input);
+        }
         body["stdin"] = json!(input);
         body["noHistory"] = json!(true);
         body["timeoutSeconds"] = json!(180);
@@ -232,6 +242,9 @@ impl Controller<'_> {
             0 => Runtime::Firecracker,
             41 => Runtime::Docker,
             42 => Runtime::Podman,
+            43 => Runtime::Kata,
+            44 => Runtime::Gvisor,
+            45 => Runtime::Nerdctl,
             _ => anyhow::bail!("no usable guest runtime for {policy:?}"),
         };
         ensure!(
@@ -247,7 +260,8 @@ impl Controller<'_> {
                 .runtime
                 .unwrap_or(Runtime::Docker)
             {
-                Runtime::Docker => &["docker"],
+                Runtime::Docker | Runtime::Gvisor => &["docker"],
+                Runtime::Kata | Runtime::Nerdctl => &["nerdctl", "--namespace", "instantcompute"],
                 Runtime::Podman => &["podman"],
                 Runtime::Firecracker => &[
                     "nerdctl",
@@ -263,8 +277,15 @@ impl Controller<'_> {
     pub(super) fn docker(&self, machine: Option<&str>, args: &[&str], input: &str) -> Result<()> {
         if let Some(m) = machine {
             let mut argv = self.engine()?.to_vec();
-            if argv[0] == "nerdctl" && args[0] == "run" {
-                argv.extend(["run", "--runtime", firecracker::RUNTIME]);
+            if args[0] == "run"
+                && let Some(runtime) = match read::<State>(&self.journal)?.runtime {
+                    Some(Runtime::Firecracker) => Some(firecracker::RUNTIME),
+                    Some(Runtime::Kata) => Some("io.containerd.kata.v2"),
+                    Some(Runtime::Gvisor) => Some("runsc"),
+                    _ => None,
+                }
+            {
+                argv.extend(["run", "--runtime", runtime]);
                 argv.extend_from_slice(&args[1..]);
             } else {
                 argv.extend_from_slice(args);
@@ -275,6 +296,13 @@ impl Controller<'_> {
         let mut engine = local::command(&self.host.provider);
         if self.host.provider == firecracker::ENGINE && args[0] == "run" {
             firecracker::launch(&mut engine, args);
+        } else if args[0] == "run" && matches!(self.host.provider.as_str(), "kata" | "gvisor") {
+            let runtime = if self.host.provider == "kata" {
+                "io.containerd.kata.v2"
+            } else {
+                "runsc"
+            };
+            engine.args(["run", "--runtime", runtime]).args(&args[1..]);
         } else if self.host.provider == "apple" && args[0] == "exec" {
             engine
                 .args(["exec", "--user", "1000:1000"])
@@ -453,6 +481,25 @@ if ($p.HasExited) { exit 1 }"#,
         };
         self.exec(machine.context("missing VM")?, body, jit)
     }
+}
+fn boat_command(body: &Value) -> Result<String> {
+    if let Some(cmd) = body["cmd"].as_str() {
+        return Ok(cmd.to_owned());
+    }
+    let argv: Vec<String> = serde_json::from_value(body["argv"].clone())?;
+    ensure!(!argv.is_empty(), "missing command");
+    Ok(argv
+        .iter()
+        .map(|s| format!("'{}'", s.replace(char::from(39), r#"'"'"'"#)))
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+#[test]
+fn boat_arguments_are_literal() {
+    assert_eq!(
+        boat_command(&json!({"argv":["sh","-ec","echo 'ok'","$(id)"]})).unwrap(),
+        r#"'sh' '-ec' 'echo '"'"'ok'"'"'' '$(id)'"#
+    );
 }
 fn powershell(script: &str) -> Value {
     json!({"argv":["powershell.exe","-NoProfile","-NonInteractive","-Command",script]})

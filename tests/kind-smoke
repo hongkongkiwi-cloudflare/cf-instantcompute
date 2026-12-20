@@ -1,0 +1,15 @@
+#!/bin/bash
+# Only for a fresh GitHub-hosted runner. Use a private kubeconfig.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+export KUBECONFIG="$RUNNER_TEMP/ic-kind.yaml"
+trap 'kind delete cluster --name ic-smoke' EXIT
+kind create cluster --name ic-smoke --wait 120s
+kubectl --context kind-ic-smoke create namespace instantcompute
+kubectl --context kind-ic-smoke label namespace instantcompute pod-security.kubernetes.io/enforce=restricted
+docker pull docker.io/library/busybox:1.37
+ref=$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/busybox:1.37)
+config="$RUNNER_TEMP/kube.local.json"
+jq --arg image "docker.io/library/busybox@${ref##*@}" '.image=$image | .target="kind-ic-smoke" | del(.runtime_class) | .daily_limit=1 | .cpus=1 | .memory_mib=256 | .deadline_seconds=120' examples/kubernetes.json > "$config"
+target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token && echo verified' | grep -x verified
+kubectl --context kind-ic-smoke get jobs -n instantcompute -o json | jq -e '(.items|length)==1 and .items[0].status.succeeded==1'

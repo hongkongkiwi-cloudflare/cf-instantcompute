@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Process-level tests with isolated stub clients. Never contact a cluster."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+binary = Path(sys.argv[1]).resolve()
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory() as d:
+    work = Path(d)
+    log = work / "events"
+    for name in ["kubectl", "incus"]:
+        client = work / name
+        client.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+a = sys.argv[1:]
+with open('events','a') as file:
+    print(json.dumps(a),file=file)
+if 'create' in a:
+    job=json.load(sys.stdin)
+    assert job['spec']['template']['spec']['containers'][0]['command']==['echo','; touch unsafe']
+    print(json.dumps({'metadata':{'uid':'owned'}}))
+elif 'config' in a:
+    print(a[-2].split(':')[1])
+elif 'get' in a:
+    print(json.dumps({'metadata':{'uid':'owned'},'status':{'conditions':[{'type':os.environ['OUTCOME'],'status':'True'}]}}))
+elif 'exec' in a and 'echo' in a:
+    sys.exit(7)
+elif 'launch' in a and os.environ['OUTCOME']=='Ambiguous':
+    sys.exit(2)
+""")
+        client.chmod(0o700)
+    def run(name, outcome, submit, code):
+        cmd=[binary,'--config','empty.json','batch','--file',name+'.json']
+        if submit:
+            cmd.append('--submit')
+        result=subprocess.run(cmd+['--','echo','; touch unsafe'],cwd=d,capture_output=True,
+                              env=dict(PATH=d,OUTCOME=outcome,HOME=d),timeout=15)
+        assert result.returncode==code, (cmd, result.stderr, result.returncode)
+        assert not (work/'unsafe').exists()
+    for engine in ['kubernetes','incus']:
+        cfg=json.loads((root/'examples'/f'{engine}.json').read_text())
+        path=work/f'{engine}.json'
+        path.write_text(json.dumps(cfg))
+        log.write_text('')
+        run(engine,'Complete',False,0)
+        run(engine,'Complete',True,1)
+        assert not log.read_text()
+        cfg['daily_limit']=2
+        path.write_text(json.dumps(cfg))
+        if engine=='kubernetes':
+            run(engine,'Complete',True,0)
+            run(engine,'Failed',True,1)
+            assert all(json.loads(a)[:4]==['--context','my-cluster','--namespace','instantcompute'] for a in log.read_text().splitlines())
+        else:
+            run(engine,'Failed',True,7)
+            assert 'delete' in json.loads(log.read_text().splitlines()[-1])
+            run(engine,'Ambiguous',True,1)
+            assert 'launch' in json.loads(log.read_text().splitlines()[-1])
+        before=log.read_text()
+        run(engine,'Complete',True,1)
+        assert log.read_text()==before
+print('batch contracts passed')

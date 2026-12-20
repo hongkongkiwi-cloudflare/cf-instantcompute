@@ -1,0 +1,11 @@
+{
+  "provider": "incus",
+  "target": "local",
+  "namespace": "instantcompute",
+  "profile": "restricted-ci",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cpus": 2,
+  "memory_mib": 4096,
+  "deadline_seconds": 1800,
+  "daily_limit": 0
+}

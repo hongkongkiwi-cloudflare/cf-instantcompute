@@ -1,6 +1,13 @@
 use super::*;
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Stats {
+    reused: u64,
+    avoided_cents: u64,
+    released: u64,
+    occupied_seconds: u64,
+    last_launch: u64,
+    gap_seconds: u64,
     reservations: u64,
     estimated_cents: u64,
     started: u64,
@@ -11,6 +18,40 @@ struct Stats {
     consecutive_errors: u32,
     retry_at: u64,
     updated: u64,
+}
+impl Stats {
+    fn fits(&self, h: &Host, state: &State, t: u64) -> bool {
+        h.shared
+            .as_ref()
+            .and_then(|s| s.finish_by_age_seconds)
+            .is_none_or(|age| {
+                let expected = self
+                    .occupied_seconds
+                    .checked_div(self.released)
+                    .unwrap_or(3600);
+                let boot = self.boot_seconds.checked_div(self.started).unwrap_or(60);
+                t.saturating_sub(state.born)
+                    .saturating_add(expected)
+                    .saturating_add(boot)
+                    .saturating_add(30)
+                    <= age
+            })
+    }
+    fn idle(&self, h: &Host, t: u64) -> u64 {
+        if h.shared
+            .as_ref()
+            .is_some_and(|s| s.adaptive_idle == Some(true))
+        {
+            if self.gap_seconds == 0
+                || t.saturating_sub(self.last_launch) > 3600
+                || self.gap_seconds > h.idle_seconds
+            {
+                return 0;
+            }
+            return h.idle_seconds.min(self.gap_seconds.saturating_mul(2));
+        }
+        h.idle_seconds
+    }
 }
 fn backoff(errors: u32) -> u64 {
     (60 << errors.saturating_sub(1).min(4)).min(900)
@@ -30,12 +71,37 @@ fn rank<'a>(
     )
 }
 impl Controller<'_> {
+    pub(super) fn fits(&self, state: &State) -> Result<bool> {
+        Ok(read::<Stats>(&self.journal.with_extension("stats"))?.fits(self.host, state, now()))
+    }
+    pub(super) fn idle_window(&self) -> Result<u64> {
+        Ok(read::<Stats>(&self.journal.with_extension("stats"))?.idle(self.host, now()))
+    }
     pub(super) fn record(&self, event: &str, duration: u64) -> Result<()> {
         let path = self.journal.with_extension("stats");
         let mut stats: Stats = read(&path)?;
         stats.updated = now();
         match event {
+            "reused" => {
+                stats.reused += 1;
+                stats.avoided_cents = stats
+                    .avoided_cents
+                    .saturating_add(self.host.start_cost_cents.unwrap_or(0))
+            }
+            "released" => {
+                stats.released += 1;
+                stats.occupied_seconds = stats.occupied_seconds.saturating_add(duration)
+            }
             "started" => {
+                if stats.last_launch > 0 {
+                    let gap = now().saturating_sub(stats.last_launch).clamp(1, 3600);
+                    stats.gap_seconds = if stats.gap_seconds == 0 {
+                        gap
+                    } else {
+                        (stats.gap_seconds * 3 + gap) / 4
+                    };
+                }
+                stats.last_launch = now();
                 stats.started += 1;
                 stats.boot_seconds += duration;
                 stats.consecutive_errors = 0;
@@ -77,7 +143,10 @@ impl Controller<'_> {
         for (h, path) in &self.peers {
             let other: State = read(path)?;
             let stats: Stats = read(&path.with_extension("stats"))?;
-            if stats.retry_at > now() || rank(h, &other, &stats) >= rank(self.host, state, &mine) {
+            if stats.retry_at > now()
+                || (other.machine.is_some() && !stats.fits(h, &other, now()))
+                || rank(h, &other, &stats) >= rank(self.host, state, &mine)
+            {
                 continue;
             }
             let budget = if h.account == self.host.account {
@@ -155,6 +224,10 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
             }
             for (metric, value) in [
                 ("reservations_total", stats.reservations),
+                ("starts_saved_total", stats.reused),
+                ("estimated_savings_cents_total", stats.avoided_cents),
+                ("released_total", stats.released),
+                ("occupied_seconds_total", stats.occupied_seconds),
                 ("errors_total", stats.errors),
                 ("launches_total", stats.started),
                 ("estimated_cents_total", stats.estimated_cents),
@@ -172,7 +245,7 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         } else {
             println!(
                 "{}",
-                json!({"mode":h.shared.as_ref().map(Shared::mode),"runtime":state.runtime,"host_assignments":state.assigned,"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
+                json!({"estimated_cents_per_release":stats.estimated_cents.checked_div(stats.released),"idle_window_seconds":stats.idle(&h,now()),"occupied_slots_pct":occupied*100/slots,"mode":h.shared.as_ref().map(Shared::mode),"runtime":state.runtime,"host_assignments":state.assigned,"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }
@@ -189,6 +262,12 @@ pub fn providers() {
         ("firecracker", "linux-x64 linux-arm64", "Kata/KVM"),
         ("docker", "linux-x64 linux-arm64", "shared"),
         ("podman", "linux-x64 linux-arm64", "shared"),
+        ("nerdctl", "linux-x64 linux-arm64", "shared"),
+        ("kata", "linux-x64 linux-arm64", "shared"),
+        ("gvisor", "linux-x64 linux-arm64", "shared"),
+        ("kubernetes", "linux", "batch"),
+        ("incus", "linux", "batch"),
+        ("incus-vm", "linux", "batch"),
         ("boat", "linux-x64", "snapshot"),
         ("daytona", "linux-x64", "snapshot"),
         ("e2b", "linux-x64", "template"),
@@ -250,7 +329,7 @@ pub fn add(
     }
     if matches!(
         provider,
-        "auto" | "apple" | "docker" | "podman" | "firecracker"
+        "auto" | "apple" | "docker" | "podman" | "firecracker" | "kata" | "gvisor" | "nerdctl"
     ) {
         let (engine, id, suffix) = local::choose(provider, snapshot.unwrap_or(local::TAG))?;
         println!("Selected {engine} ({suffix})");
@@ -340,6 +419,38 @@ pub fn simulate(path: &Path, label: &str, jobs: u32) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn warm_windows_and_deadline() {
+        let cfg: Config = serde_json::from_str(include_str!("../../examples/reuse.json")).unwrap();
+        let mut h = cfg
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.shared.is_some())
+            .unwrap();
+        h.idle_seconds = 90;
+        let s = h.shared.as_mut().unwrap();
+        s.adaptive_idle = Some(true);
+        s.finish_by_age_seconds = Some(600);
+        let state = State {
+            born: 100,
+            ..Default::default()
+        };
+        let stats = Stats {
+            gap_seconds: 30,
+            last_launch: 120,
+            started: 2,
+            boot_seconds: 20,
+            released: 2,
+            occupied_seconds: 200,
+            ..Default::default()
+        };
+        assert_eq!(stats.idle(&h, 200), 60);
+        assert_eq!(stats.idle(&h, 4000), 0);
+        assert!(stats.fits(&h, &state, 560));
+        assert!(!stats.fits(&h, &state, 561));
+        assert!(!Stats::default().fits(&h, &state, 100));
+    }
+    #[test]
     fn capped_backoff() {
         assert_eq!(
             [1, 2, 3, 4, 5, u32::MAX].map(backoff),
@@ -391,6 +502,18 @@ mod tests {
                     }
                 )
         );
+    }
+    #[test]
+    fn shared_boat_needs_explicit_mode() {
+        let mut v = json!({"agent":"demo","accounts":[{"provider":"boat","key_env":"TOKEN","name":"remote","daily_limit":1,"snapshot":"runner","pools":[{"name":"build","label":"instantcompute-shared-linux-x64","shared":{"image":format!("ghcr.io/example/guest@sha256:{}","a".repeat(64)),"slots":2,"runtime":"kata"}}]}]});
+        assert!(
+            serde_json::from_value::<Config>(v.clone())
+                .unwrap()
+                .hosts()
+                .is_err()
+        );
+        v["accounts"][0]["pools"][0]["shared"]["mode"] = json!("concurrent");
+        assert!(serde_json::from_value::<Config>(v).unwrap().hosts().is_ok());
     }
     #[test]
     fn snapshot_providers_reject_shared_and_windows() {

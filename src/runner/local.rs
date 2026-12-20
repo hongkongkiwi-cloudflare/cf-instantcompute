@@ -8,6 +8,12 @@ pub(super) fn valid_tag(s: &str) -> bool {
 }
 pub(super) fn command(engine: &str) -> Command {
     let mut cmd = match engine {
+        "gvisor" => Command::new("docker"),
+        "kata" | "nerdctl" => {
+            let mut c = Command::new("nerdctl");
+            c.args(["--namespace", "instantcompute"]);
+            c
+        }
         "apple" => Command::new("container"),
         firecracker::ENGINE => firecracker::command(),
         _ => Command::new(engine),
@@ -29,6 +35,24 @@ pub(super) fn command(engine: &str) -> Command {
 pub(super) fn inspect(engine: &str, image: &str) -> Result<(String, String)> {
     if engine == firecracker::ENGINE {
         firecracker::check()?;
+    }
+    if engine == "kata" {
+        ensure!(
+            kvm() && executable("containerd-shim-kata-v2"),
+            "KVM or Kata shim unavailable"
+        );
+    }
+    if engine == "gvisor" {
+        let o = command(engine)
+            .args(["info", "--format", "{{json .Runtimes}}"])
+            .output()?;
+        ensure!(
+            o.status.success()
+                && serde_json::from_slice::<Value>(&o.stdout)?
+                    .get("runsc")
+                    .is_some(),
+            "Docker runsc runtime unavailable"
+        );
     }
     let output = command(engine).args(["image", "inspect", image]).output()?;
     ensure!(output.status.success(), "image unavailable on {engine}");
@@ -63,7 +87,29 @@ fn metadata(engine: &str, row: &Value) -> Result<(String, String)> {
     };
     Ok((format!("sha256:{hash}"), arch.into()))
 }
-const ENGINES: [&str; 4] = ["apple", "firecracker", "docker", "podman"];
+fn executable(name: &str) -> bool {
+    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| {
+        p.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+            .is_file()
+    })
+}
+fn kvm() -> bool {
+    cfg!(target_os = "linux")
+        && fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_ok()
+}
+const ENGINES: [&str; 7] = [
+    "apple",
+    "firecracker",
+    "kata",
+    "gvisor",
+    "docker",
+    "podman",
+    "nerdctl",
+];
 pub fn probe(tag: &str) -> Result<()> {
     ensure!(valid_tag(tag), "invalid local image tag");
     let mut selected = None;
@@ -77,9 +123,26 @@ pub fn probe(tag: &str) -> Result<()> {
             Err(e) => engines.push(json!({"engine":name,"available":false,"reason":e.to_string()})),
         }
     }
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let tools: Vec<_> = [
+        "incus",
+        "lxc-start",
+        "kubectl",
+        "qemu-system-x86_64",
+        "qemu-system-aarch64",
+        "cloud-hypervisor",
+        "firecracker",
+        "runsc",
+        "nvidia-smi",
+    ]
+    .into_iter()
+    .filter(|n| executable(n))
+    .collect();
+    let host = json!({"os":env::consts::OS,"arch":env::consts::ARCH,"cpus":std::thread::available_parallelism()?.get(),"available_memory_mib":sys.available_memory()/1048576,"free_disk_mib":fs2::available_space(env::current_dir()?)?/1048576,"kvm_access":kvm(),"tools":tools});
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({"selected":selected,"engines":engines}))?
+        serde_json::to_string_pretty(&json!({"host":host,"selected":selected,"engines":engines}))?
     );
     Ok(())
 }

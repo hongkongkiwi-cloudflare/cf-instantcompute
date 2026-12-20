@@ -18,3 +18,5 @@ pool.lock
 *.runner-spend.*
 
 *.local.lock
+
+*.batch-budget.*

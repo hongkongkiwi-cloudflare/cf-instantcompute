@@ -44,17 +44,27 @@ With explicit mode and zero idle time, the agent offers the cleaned host to queu
 | `shared.cpus` | 2 | CPU limit per guest, 1–64 |
 | `shared.memory_mib` | 4096 | Memory per guest, 128–262144 MiB |
 | `shared.host_snapshot` | Unset | Optional InstaBox snapshot ID for a preconfigured Linux host. Defaults to the CI template. |
-| `shared.runtime` | Auto with an explicit mode | InstaBox guest engine. Choose `auto`, `firecracker`, `docker` or `podman`. |
+| `shared.runtime` | Auto with an explicit mode | Choose `auto`, `firecracker`, `kata`, `gvisor`, `docker`, `podman` or `nerdctl` on InstaBox or Boat. |
 
 Choose pool-level `vcpus` and `memory_mib` for the outer VM if automatic sizing is unsuitable. Leave room for the OS and runtime. Check the provider's available machine sizes, pricing and limits before increasing concurrency. Older pools without explicit mode or runtime keep Docker on InstaBox and retain their original idle behavior.
 
 ## Runtime selection and trust
 
-Run `ic provider probe --image ic-runner:local` to inspect local engines without launching anything. Local enrollment chooses once and pins the engine. On an explicitly configured shared InstaBox pool, the agent probes each new host before requesting JIT credentials. Auto tries a [Kata Firecracker](firecracker.md) smoke boot when KVM, the shim and devmapper are available. Otherwise it tries Docker and Podman with the pinned image. Setup can download images. A custom snapshot cannot add missing KVM support.
+Run `ic provider probe --image ic-runner:local` to inspect local engines without launching anything. Local enrollment chooses once and pins the engine. On an explicitly configured shared InstaBox pool, the agent probes each new host before requesting JIT credentials. Auto tries a [Kata Firecracker](firecracker.md) smoke boot when KVM, the shim and devmapper are available. It then tries Kata with the installed hypervisor, Docker with runsc, ordinary Docker, Podman and plain nerdctl. Setup can download images. A custom snapshot cannot add missing KVM support.
 
 The selected runtime is recorded in the host journal and shown by `ic report FILE`. Explicit runtime requirements never downgrade. A failed workload is never replayed by the runtime probe. Use the reserved `instantcompute-shared-pool-firecracker-x64` label and require `firecracker` when container fallback is unacceptable.
 
 Every job receives a new filesystem and runner registration. There are no shared workspace mounts or host engine sockets. Ordinary containers share the host kernel and can reach resources permitted by the host network. Keep mutually untrusted jobs on dedicated machines. A fresh guest does not reset the entire host.
+
+## Optional scheduling policies
+
+Set these keys inside `shared` on InstaBox or Boat. All are disabled by default.
+
+- `cold_delay_seconds` waits up to 300 seconds for existing capacity to free up. Warm slots can take the job immediately. Upgrade the Worker first. Older coordinators omit queue age and skip the delay.
+- `adaptive_idle: true` uses a moving average of launch intervals. Set a positive pool `idle_seconds` ceiling. The agent initially releases idle hosts and retains them for up to twice the usual gap once launches become frequent.
+- `finish_by_age_seconds` rejects reuse when average launch time, average occupancy and a 30-second margin no longer fit before that host age. With no history the estimate is 3,600 seconds plus 60 seconds of boot time and the margin. The hard admission age still applies. Forecasts cannot guarantee completion.
+
+`ic report` shows current utilization, releases, starts saved and estimated savings from configured start prices. A release records a cleaned-up assignment, including failed workflows. Unknown prices contribute zero to estimates. Time-based charges require invoice reconciliation. Set `IC_HOST_METRICS=1` to include agent CPU count, free memory, free disk and slot counts with hosted demand/status requests. The dashboard shows the last report and marks stale entries after three minutes. These are agent resources, which can differ from the rented guest. No telemetry is required for placement.
 
 ## How starts are counted
 

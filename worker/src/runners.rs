@@ -332,9 +332,10 @@ kill -0 "$pid""#;
             .get("paused_accounts")
             .await?
             .unwrap_or_default();
+        let hosts: Jobs = self.state.storage().get("hosts").await?.unwrap_or_default();
         let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"reused":j["reused"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
-            &json!({"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"hosts":hosts,"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
@@ -348,6 +349,35 @@ kill -0 "$pid""#;
         let Some(agent) = msg["agent"].as_str().filter(|s| valid_label(s)) else {
             return Response::error("bad agent", 400);
         };
+        if matches!(msg["op"].as_str(), Some("demand" | "status"))
+            && msg["metrics"].is_object()
+            && let Some(account) = msg["account"].as_str().filter(|s| valid_label(s))
+        {
+            let host = agent
+                .rsplit_once('-')
+                .filter(|(p, s)| !p.is_empty() && s.parse::<u8>().is_ok_and(|n| n < 16))
+                .map_or(agent, |(p, _)| p);
+            let mut hosts: Jobs = store.get("hosts").await?.unwrap_or_default();
+            let key = format!("{account}/{host}");
+            let m = &msg["metrics"];
+            let active = m["active"].as_u64().unwrap_or(17);
+            let slots = m["slots"].as_u64().unwrap_or(0);
+            hosts.retain(|_, v| {
+                now().saturating_sub(v["seen"].as_u64().unwrap_or_default()) < 86400
+            });
+            let prev = hosts.get(&key);
+            if (hosts.len() < 128 || prev.is_some())
+                && (1..=16).contains(&slots)
+                && active <= slots
+                && prev.is_none_or(|v| {
+                    v["active"] != active
+                        || now().saturating_sub(v["seen"].as_u64().unwrap_or_default()) >= 60
+                })
+            {
+                hosts.insert(key,json!({"seen":now(),"active":active,"slots":slots,"cpus":m["cpus"].as_u64(),"available_mib":m["available_mib"].as_u64(),"disk_mib":m["disk_mib"].as_u64()}));
+                store.put("hosts", hosts).await?;
+            }
+        }
         if (msg["op"] == "claim" || msg["op"] == "demand")
             && store
                 .get::<Vec<String>>("paused_accounts")
@@ -363,14 +393,20 @@ kill -0 "$pid""#;
             });
         }
         if msg["op"] == "demand" {
-            let waiting = !self.paused().await?
-                && jobs.values().any(|j| {
+            let oldest = jobs
+                .values()
+                .filter(|j| {
                     j["phase"] == "waiting"
                         && grant.permits(&msg, Some(j))
                         && j["fallback"] == true
                         && j["expires"].as_u64().unwrap_or_default() > now()
-                });
-            return Response::from_json(&json!({"waiting":waiting}));
+                })
+                .filter_map(|j| j["queued"].as_u64())
+                .min();
+            let waiting = oldest.is_some() && !self.paused().await?;
+            return Response::from_json(
+                &json!({"waiting":waiting,"age_seconds":oldest.map(|t|now().saturating_sub(t))}),
+            );
         }
         if msg["op"] == "claim" {
             let Some(account) = msg["account"].as_str().filter(|s| valid_label(s)) else {

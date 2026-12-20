@@ -12,6 +12,18 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
+## Choose where a job runs
+
+Use a local engine, a rented host or an existing cluster. Start with these read-only checks.
+
+```sh
+ic host probe
+ic batch --file examples/kubernetes.json -- id
+ic batch --file examples/incus.json -- id
+```
+
+The batch commands render plans offline. Submission requires `--submit`. The examples also block starts until you change their zero daily limits. Read [the backend guide](docs/platforms.md) for Kubernetes Jobs, Incus containers and VMs, Kata, gVisor, containerd, image profiles and provider recommendations. These new paths are experimental.
+
 ## Reuse a host across jobs
 
 One rented machine can run jobs **sequentially** or **concurrently**. Each job starts in a new guest. For example, four slots serving three full batches can run 12 jobs on one provider start. Runtime and machine-size charges still apply.
@@ -31,7 +43,7 @@ Run `ic provider probe` to check local engine availability without launching a g
 
 [CI client setup](docs/ci.md) also covers experimental Forgejo, Gitea and Woodpecker sessions.
 
-To start without a cloud account, [check the runner clients locally](docs/ci.md#test-without-ci-accounts). Use `ic init --local-only` to restrict a native runner file to Apple container, Docker and Podman. The wizard enables this when you select a local engine.
+To start without a cloud account, [check the runner clients locally](docs/ci.md#test-without-ci-accounts). Use `ic init --local-only` to restrict a native runner file to local engines. The wizard enables this when you select a local engine.
 
 Use [the CI guide](docs/ci.md) to prepare a local host. From any trusted checkout, run a command in a fresh Linux guest. The exit code goes back to the calling pipeline.
 
@@ -68,7 +80,7 @@ The coordinator receives a signed job event, checks capacity, registers a one-jo
 
 ## Provider fleets and operations
 
-For local Linux jobs, [build or import the guest image](docs/operations.md#choose-a-local-engine) and run `ic provider add auto` after `ic init`. It checks Apple container on Apple silicon, Docker and Podman in order, then saves the selected engine and image digest. Apple runs Linux ARM64 guests. Native macOS jobs need a macOS runner.
+For local Linux jobs, [build or import the guest image](docs/operations.md#choose-a-local-engine) and run `ic provider add auto` after `ic init`. It checks Apple container on Apple silicon, Firecracker, Kata, gVisor, Docker, Podman and nerdctl in order, then saves the selected engine and image digest. Apple runs Linux ARM64 guests. Native macOS jobs need a macOS runner.
 
 Use [a local fleet](docs/fleet.md) for one Docker host, several authorized profiles or mixed providers. The optional helper exposes PandaCode’s 22-provider catalog. Use `ic-panda catalog` to see available routes, `ic fleet FILE --check` to check profiles and `ic fleet FILE --inventory` to compare visible capacity with the local journal. Support ranges from lifecycle operations to ephemeral CI. The generated helper is separate from InstantCompute. **This is a fork of PandaCode** (the optional helper). [PandaCode upstream](https://github.com/aicodeking/pandacode).
 

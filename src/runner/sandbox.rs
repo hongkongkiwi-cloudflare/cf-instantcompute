@@ -43,15 +43,15 @@ impl Sandbox {
         if matches!(self, Self::Boat) {
             req = req.header("Idempotency-Key", owner)
         }
-        let data: Value = req
-            .json(&self.payload(
-                c.host.snapshot.as_deref().context("missing snapshot")?,
-                name,
-                owner,
-            ))
-            .send()?
-            .error_for_status()?
-            .json()?;
+        let mut payload = self.payload(
+            c.host.snapshot.as_deref().context("missing snapshot")?,
+            name,
+            owner,
+        );
+        if matches!(self, Self::Boat) && c.host.shared.is_some() {
+            payload["ttlSeconds"] = json!(7200);
+        }
+        let data: Value = req.json(&payload).send()?.error_for_status()?.json()?;
         let id = match self {
             Self::Boat => &data["sandbox"]["id"],
             Self::E2b => &data["sandboxID"],
@@ -113,17 +113,22 @@ impl Sandbox {
         }
         Ok(())
     }
+    pub fn boat_status(&self, c: &Controller<'_>, id: &str, cmd: &str, input: &str) -> Result<i64> {
+        ensure!(matches!(self, Self::Boat), "expected Boat");
+        let r: Value = self
+            .api(c, Method::POST, &format!("/sandboxes/{id}/commands"))?
+            .json(&json!({"command":cmd,"stdin":input,"timeoutSeconds":180}))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        ensure!(r["timedOut"] != true, "Boat command timeout");
+        r["exitCode"].as_i64().context("missing Boat exit code")
+    }
     pub fn exec(&self, c: &Controller<'_>, id: &str, cmd: &str, input: &str) -> Result<()> {
         match self {
             Self::Boat => {
-                let r: Value = self
-                    .api(c, Method::POST, &format!("/sandboxes/{id}/commands"))?
-                    .json(&json!({"command":cmd,"stdin":input,"timeoutSeconds":180}))
-                    .send()?
-                    .error_for_status()?
-                    .json()?;
                 ensure!(
-                    r["exitCode"] == 0 && r["timedOut"] != true,
+                    self.boat_status(c, id, cmd, input)? == 0,
                     "Boat command failed"
                 );
                 Ok(())

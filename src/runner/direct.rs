@@ -9,6 +9,7 @@ struct Claim {
 #[derive(Default)]
 struct Queue {
     refreshed: u64,
+    observed: BTreeMap<String, u64>,
     jobs: Vec<Value>,
 }
 pub(super) struct Direct {
@@ -98,7 +99,11 @@ impl Direct {
                     .filter_map(|j| Self::eligible(j, label))
                     .find(|n| !claims.contains_key(n));
                 if op == "demand" {
-                    return Ok(json!({"waiting":next.is_some()}));
+                    q.observed.retain(|k, _| Some(k) == next.as_ref());
+                    let age = next
+                        .clone()
+                        .map(|id| now().saturating_sub(*q.observed.entry(id).or_insert_with(now)));
+                    return Ok(json!({"waiting":next.is_some(),"age_seconds":age}));
                 }
                 let Some(name) = next else {
                     return Ok(Value::Null);

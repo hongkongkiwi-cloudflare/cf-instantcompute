@@ -11,7 +11,14 @@ check() {
         policy=$2
         env_engine=$3
         image=test cpus=2 memory=4096
-        docker() { [ "$env_engine" = docker ]; }
+        docker() {
+            if [ "$env_engine" = gvisor ]; then
+                if [ "$1" = info ]; then echo yes; fi
+                return 0
+            fi
+            [ "$env_engine" = docker ]
+        }
+        nerdctl() { [ "$env_engine" = nerdctl ]; }
         podman() { [ "$env_engine" = podman ]; }
         PATH=/nonexistent
         export policy image cpus memory
@@ -26,3 +33,8 @@ check 1 auto unavailable
 check 1 firecracker docker
 check 1 docker podman
 check 42 podman podman
+check 44 auto gvisor
+check 45 auto nerdctl
+check 1 kata docker
+check 1 gvisor docker
+check 1 nerdctl podman

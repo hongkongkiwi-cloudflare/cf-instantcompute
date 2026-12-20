@@ -33,7 +33,7 @@ ic provider add auto --daily-limit 5
 ic serve --check
 ```
 
-At enrollment, `auto` tries Apple on Apple silicon, Kata Firecracker on Linux, Docker, then Podman. It needs a running engine with a local Linux runner image. Use `ic provider add apple`, `firecracker`, `docker` or `podman` to specify one. The agent stores the engine and image digest. Apple’s CLI uses the local tag, so the agent checks its digest before claiming and verifies the actual guest before handing over registration. A tag change requires an explicit configuration update. Drain before changing engines so cleanup still reaches the original guests. For ongoing failover, configure separate eligible sources with independent limits and names. The agent never silently moves a claimed job to another engine.
+At enrollment, `auto` tries Apple on Apple silicon, Kata Firecracker on Linux, Kata, gVisor, Docker, Podman, then nerdctl. It needs a running engine with a local Linux runner image. Select an engine explicitly with [host register](platforms.md#enroll-a-host). The agent stores the engine and image digest. Apple’s CLI uses the local tag, so the agent checks its digest before claiming and verifies the actual guest before handing over registration. A tag change requires an explicit configuration update. Drain before changing engines so cleanup still reaches the original guests. For ongoing failover, configure separate eligible sources with independent limits and names. The agent never silently moves a claimed job to another engine.
 
 Apple guests run Linux ARM64 jobs. Native macOS builds such as Xcode require a macOS runner. Keep the host awake with the selected engine running and on the service PATH.
 

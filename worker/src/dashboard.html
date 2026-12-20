@@ -7,6 +7,7 @@ body{margin:auto;max-width:1080px;background:#0c1924;color:#ebf3f8;font:16px sys
 <main hidden>
 <header><strong id="summary"></strong><button id="toggle">Pause admissions</button></header>
 <p id="budget"></p><label><input id="auto" type="checkbox"> Refresh every 30 seconds</label>
+<section id="hosts"></section><p id="reuse"></p>
 <h2>Daily runner reservations</h2><section id="history"></section>
 <section id="windows"></section><h2>Provider capacity</h2><section><table><thead><tr><th>Workspace<th>Health<th>Daily usage<th>Remaining<th>Reserve<th>Next start (USD)<th>Extra starts</thead><tbody></tbody></table></section>
 <section id="details"></section><h2>Recent runner jobs</h2><section><table><thead><tr><th>Queued<th>Runner<th>Repository<th>Size<th>Account<th>Phase<th>Queue<th>Duration<th>Result</thead><tbody></tbody></table></section></main>
@@ -30,6 +31,15 @@ try{const r=await fetch('/admin',{method:'POST',headers,redirect:'error',cache:'
 if(!r.ok)throw Error();const d=await r.json();
 p.replaceChildren();j.replaceChildren();
 paused=d.paused;
+const hosts=q('#hosts');hosts.replaceChildren();
+if(Object.keys(d.hosts||{}).length){
+const title=document.createElement('h2');title.textContent='Reporting agents';
+const table=document.createElement('table');hosts.append(title,table);
+row(table,['Account / host','Seen','Busy slots','CPUs','Available MiB','Disk free MiB']);
+for(const [name,m] of Object.entries(d.hosts)){
+const age=Math.max(0,Math.floor(Date.now()/1000)-m.seen);
+row(table,[name,age+'s ago'+(age>180?' (stale)':''),m.active+'/'+m.slots,m.cpus,m.available_mib,m.disk_mib])}}
+q('#reuse').textContent=d.jobs.filter(x=>x.reused).length+' recent assignments on reused hosts · '+d.jobs.filter(x=>x.phase==='waiting').length+' waiting · '+d.jobs.filter(x=>x.result==='failure').length+' failed';
 q('#summary').textContent=paused?'New admissions paused':'Accepting work';
 q('#toggle').textContent=paused?'Resume admissions':'Pause admissions';
 const used=d.spend?.day===d.day?d.spend.used:0;

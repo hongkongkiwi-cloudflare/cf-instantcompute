@@ -193,13 +193,15 @@ async function main() {
   assert.equal((await mf.dispatchFetch("https://ic/admin",{method:"POST",headers:{Authorization:"Bearer "+"v".repeat(32),"X-IC-Action":"pause"}})).status,401);
   const control=action=>mf.dispatchFetch('https://ic/admin',{method:'POST',headers:{Authorization:'Bearer '+'x'.repeat(32),'X-IC-Action':action}});
   assert.deepEqual((await (await control("pause/test")).json()).paused_accounts,["test"]);
-  assert.equal((await api("fleet","y".repeat(32),{op:"demand",account:"test",agent:"agent1",label:"instantcompute-shared-linux-x64"})).status,200);
+  assert.equal((await api("fleet","y".repeat(32),{op:"demand",account:"test",agent:"agent1",metrics:{slots:2,active:1,cpus:4,secret:"never stored"},label:"instantcompute-shared-linux-x64"})).status,200);
   assert.deepEqual((await (await control("resume/test")).json()).paused_accounts,[]);
   assert.equal((await control("invalid")).status,400);
   assert.equal((await (await control("pause")).json()).paused,true);
   assert.equal(await (await preview(oidc("https://ic"))).json(),null);
   assert.equal((await (await control("resume")).json()).paused,false);
   const report=await (await api("admin","x".repeat(32))).json();
+  assert.equal(report.hosts["test/agent1"].cpus,4);
+  assert.equal(report.hosts["test/agent1"].secret,undefined);
   assert.equal(report.start_windows[0].remaining,0);
   assert.equal(report.spend.timestamps,undefined);
   assert.equal(report.jobs.find(x=>x.id==="ic-124").phase,"done");

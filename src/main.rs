@@ -118,6 +118,20 @@ enum ProviderCmd {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Inspect, enroll or serve an existing machine
+    #[command(subcommand)]
+    Host(runner::tools::HostCommand),
+    /// Build, inspect and publish runner images
+    Image(runner::tools::Image),
+    /// Render a Kubernetes Job or Incus launch plan. Only --submit starts work
+    Batch {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        submit: bool,
+        #[arg(required = true, last = true)]
+        command: Vec<String>,
+    },
     /// Fetch recent coordinator jobs as JSON
     Jobs,
     /// Watch the coordinator in a terminal
@@ -568,6 +582,19 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Host(cmd) => {
+            cmd.execute(cli.coordinator.as_deref())?;
+            0
+        }
+        Cmd::Image(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Batch {
+            file,
+            submit,
+            command,
+        } => runner::batch::run(file, *submit, command)?,
         Cmd::Jobs | Cmd::Dashboard => {
             control::jobs(&cli, &c, matches!(cli.command, Cmd::Dashboard))?
         }

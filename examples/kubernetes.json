@@ -1,0 +1,12 @@
+{
+  "provider": "kubernetes",
+  "target": "my-cluster",
+  "namespace": "instantcompute",
+  "image": "registry.example.org/ci@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "runtime_class": "kata-qemu",
+  "cpus": 2,
+  "memory_mib": 4096,
+  "deadline_seconds": 1800,
+  "daily_limit": 0,
+  "start_limits": {"60": 2, "3600": 10}
+}

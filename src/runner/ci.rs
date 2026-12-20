@@ -34,8 +34,15 @@ pub enum Task {
         #[arg(value_enum, default_value = "github")]
         clients: Vec<ClientKind>,
     },
+    /// Start a one-off interactive shell in the configured guest
+    Shell,
     /// Run a command, optionally copying the committed tree from HEAD
     Run {
+        /// Narrow CPU and memory below the configured slot ceiling
+        #[arg(long)]
+        cpu: Option<usize>,
+        #[arg(long)]
+        memory_mib: Option<usize>,
         #[arg(long)]
         checkout: bool,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -81,7 +88,7 @@ impl Task {
     fn probe(&self) -> &'static str {
         match self {
             Self::Run { .. } => "command -v tar",
-            Self::Check { .. } => "command -v sh",
+            Self::Check { .. } | Self::Shell => "command -v sh",
             Self::Forgejo => "command -v forgejo-runner && command -v git",
             Self::Gitea => "command -v act_runner && command -v git",
             Self::Woodpecker { .. } => "command -v woodpecker-agent && command -v git",
@@ -95,7 +102,7 @@ impl Task {
     }
     fn credential(&self) -> Result<String> {
         let key = match self {
-            Self::Run { .. } | Self::Check { .. } => return Ok(String::new()),
+            Self::Run { .. } | Self::Check { .. } | Self::Shell => return Ok(String::new()),
             Self::Forgejo | Self::Gitea => {
                 let key = if matches!(self, Self::Forgejo) {
                     "IC_FORGEJO_RUNNER_JSON"
@@ -209,7 +216,8 @@ echo 'Guest checks passed'
                 ensure!(status.success(),"guest or client check failed");
                 Ok(0)
             }
-            Task::Run { checkout, command } => {
+            Task::Shell=>Ok(exit(local::command(self.engine).args(["exec","--user","1000:1000","-i","-t",&self.name,"sh"]).status()?)),
+            Task::Run { checkout, command,.. } => {
                 if *checkout {
                     let mut archive = Command::new("git")
                         .args(["archive", "--format=tar", "HEAD"])
@@ -348,7 +356,26 @@ fn try_slot(p: &Path, slots: usize) -> Result<Option<(fs::File, PathBuf)>> {
 }
 pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Result<i32> {
     let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
-    let hosts = cfg.hosts()?;
+    let mut hosts = cfg.hosts()?;
+    if let Task::Run {
+        cpu, memory_mib, ..
+    } = task
+    {
+        hosts.retain_mut(|h| {
+            let Some(s) = h.shared.as_mut() else {
+                return false;
+            };
+            if cpu.is_some_and(|n| n == 0 || n > s.cpus())
+                || memory_mib.is_some_and(|n| n < 128 || n > s.memory())
+            {
+                return false;
+            }
+            s.cpus = cpu.or(s.cpus);
+            s.memory_mib = memory_mib.or(s.memory_mib);
+            true
+        });
+        ensure!(!hosts.is_empty(), "no slot fits requested resources");
+    }
     if let Some(a) = &cfg.admission {
         ensure!(a.allows()?, "host resource threshold reached");
     }

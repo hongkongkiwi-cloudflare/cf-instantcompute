@@ -37,7 +37,9 @@ impl Admission {
         Ok(true)
     }
 }
+pub mod batch;
 pub mod ci;
+pub mod tools;
 pub use billing::reconcile;
 mod daytona;
 mod direct;
@@ -149,6 +151,12 @@ struct Host {
 #[serde(deny_unknown_fields)]
 struct Shared {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    cold_delay_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adaptive_idle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finish_by_age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     host_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_jobs: Option<u32>,
@@ -180,6 +188,9 @@ enum Mode {
 enum Runtime {
     Auto,
     Firecracker,
+    Kata,
+    Gvisor,
+    Nerdctl,
     Docker,
     Podman,
 }
@@ -258,6 +269,8 @@ struct State {
 }
 #[derive(Serialize, Deserialize)]
 struct Job {
+    #[serde(default)]
+    started_at: u64,
     id: String,
     deadline: u64,
     running: bool,
@@ -297,9 +310,9 @@ impl Config {
             ensure!(
                 self.accounts.iter().all(|a| matches!(
                     a.provider.as_str(),
-                    "apple" | "docker" | "podman" | "firecracker"
+                    "apple" | "docker" | "podman" | "firecracker" | "kata" | "gvisor" | "nerdctl"
                 ) && a.key_env.is_none()),
-                "local-only configuration permits only Apple container, Docker, Podman and Firecracker"
+                "local-only configuration requires a local engine without a provider key"
             );
         }
         let mut hosts = vec![];
@@ -318,12 +331,14 @@ impl Config {
                 "duplicate account or local engine"
             );
             match a.provider.as_str() {
-                "apple" | "docker" | "podman" | "firecracker" => ensure!(
-                    a.key_env.is_none()
-                        && a.reserve == 0
-                        && a.snapshot.as_deref().is_none_or(local::valid_tag),
-                    "local engine needs no API key or reserve"
-                ),
+                "apple" | "docker" | "podman" | "firecracker" | "kata" | "gvisor" | "nerdctl" => {
+                    ensure!(
+                        a.key_env.is_none()
+                            && a.reserve == 0
+                            && a.snapshot.as_deref().is_none_or(local::valid_tag),
+                        "local engine needs no API key or reserve"
+                    )
+                }
                 "boat" | "e2b" | "daytona" => ensure!(
                     a.key_env.as_deref().is_some_and(safe_id)
                         && a.snapshot.as_deref().is_some_and(valid_label)
@@ -338,7 +353,7 @@ impl Config {
                     !p.label
                         .starts_with("instantcompute-shared-pool-firecracker-")
                         || (a.provider == firecracker::ENGINE
-                            || (a.provider == "instabox"
+                            || (matches!(a.provider.as_str(), "instabox" | "boat")
                                 && p.shared
                                     .as_ref()
                                     .is_some_and(|s| s.runtime() == Runtime::Firecracker))),
@@ -367,13 +382,17 @@ impl Config {
 
                 ensure!(
                     !matches!(a.provider.as_str(), "daytona" | "boat" | "e2b")
+                        || (a.provider == "boat"
+                            && p.shared.as_ref().is_some_and(|s| s.mode.is_some())
+                            && p.label.starts_with("instantcompute-shared-")
+                            && p.label.ends_with("-x64"))
                         || matches!(
                             p.label.as_str(),
                             "instantcompute-linux-x64" | "instantcompute"
                         )
                         || (p.label.starts_with("instantcompute-pool-")
                             && p.label.ends_with("-x64")),
-                    "Sandbox provider requires dedicated Linux x64"
+                    "use dedicated Linux x64 or an explicit shared Boat mode"
                 );
                 ensure!(
                     self.daily_budget_cents.is_none() || p.start_cost_cents.is_some_and(|n| n > 0),
@@ -422,8 +441,8 @@ impl Config {
                         h.idle_seconds == 0
                             || (h.idle_seconds <= 1800
                                 && h.shared.is_some()
-                                && h.provider == "instabox"),
-                        "idle_seconds requires a shared InstaBox pool and must be at most 1800"
+                                && matches!(h.provider.as_str(), "instabox" | "boat")),
+                        "idle_seconds requires a shared InstaBox or Boat pool and must be at most 1800"
                     );
                     ensure!(
                         h.vcpus.is_none() && h.memory_mib.is_none()
@@ -466,8 +485,9 @@ impl Config {
                             "sequential requires one slot and concurrent requires at least two"
                         );
                         ensure!(
-                            s.runtime.is_none() || h.provider == "instabox",
-                            "shared.runtime is only for InstaBox hosts"
+                            s.runtime.is_none()
+                                || matches!(h.provider.as_str(), "instabox" | "boat"),
+                            "shared.runtime requires an InstaBox or Boat host"
                         );
                         ensure!(
                             (1..=64).contains(&s.cpus())
@@ -476,14 +496,23 @@ impl Config {
                             "invalid guest CPU, memory or polling interval"
                         );
                         ensure!(
-                            s.max_jobs != Some(0)
+                            s.cold_delay_seconds
+                                .is_none_or(|n| n <= 300
+                                    && matches!(h.provider.as_str(), "instabox" | "boat"))
+                                && s.adaptive_idle.is_none_or(|_| h.idle_seconds > 0)
+                                && s.finish_by_age_seconds.is_none_or(|n| matches!(
+                                    h.provider.as_str(),
+                                    "instabox" | "boat"
+                                ) && (60..=7200)
+                                    .contains(&n))
+                                && s.max_jobs != Some(0)
                                 && s.max_age_seconds.is_none_or(|n| (1..=3500).contains(&n)),
                             "invalid host lifecycle limits"
                         );
                         ensure!(
-                            h.provider == "instabox"
+                            matches!(h.provider.as_str(), "instabox" | "boat")
                                 || (s.max_jobs.is_none() && s.max_age_seconds.is_none()),
-                            "host rotation requires InstaBox"
+                            "host rotation requires InstaBox or Boat"
                         );
                         ensure!(
                             s.host_snapshot
@@ -513,7 +542,7 @@ impl Config {
                         );
                         ensure!(
                             h.key_env.is_none() || h.label.ends_with("-x64"),
-                            "InstaBox shared hosts require x64"
+                            "remote shared hosts require x64"
                         );
                     }
                     hosts.push(h);
@@ -578,11 +607,18 @@ impl Controller<'_> {
         }
         let h = self.host;
         let agent = format!("{}-{}-{slot}", self.agent, h.name);
+        let mut msg = json!({"reuse":reuse,"op":op,"id":id,"agent":agent,"account":h.account,"label":h.label});
+        if matches!(op, "status" | "demand") && env::var("IC_HOST_METRICS").as_deref() == Ok("1") {
+            let mut sys = sysinfo::System::new();
+            sys.refresh_memory();
+            let state: State = read(&self.journal)?;
+            msg["metrics"] = json!({"cpus":std::thread::available_parallelism().map_or(0,|n|n.get()),"available_mib":sys.available_memory()/1048576,"disk_mib":fs2::available_space(env::current_dir()?).unwrap_or_default()/1048576,"slots":h.shared.as_ref().map_or(1,|s|s.slots),"active":state.jobs.len()});
+        }
         Ok(self
             .client
             .post(self.url.clone())
             .bearer_auth(&self.token)
-            .json(&json!({"reuse":reuse,"op":op,"id":id,"agent":agent,"account":h.account,"label":h.label}))
+            .json(&msg)
             .send()?
             .error_for_status()?
             .json()?)
@@ -644,6 +680,8 @@ impl Controller<'_> {
             {
                 continue;
             }
+            let elapsed = now().saturating_sub(job.started_at);
+            let released = job.running && job.started_at > 0 && now() < job.deadline;
             let warm = !drain
                 && job.running
                 && now() < job.deadline
@@ -668,12 +706,15 @@ impl Controller<'_> {
             state.jobs.remove(&slot);
             if state.jobs.is_empty() {
                 if warm {
-                    state.idle_until = now() + h.idle_seconds;
+                    state.idle_until = now() + self.idle_window()?;
                 } else {
                     state.binding = None
                 }
             }
             save(&self.journal, &state)?;
+            if released {
+                self.record("released", elapsed)?;
+            }
             // The old guest is gone and the release was acknowledged. Offer the
             // slot immediately, even when no idle retention was requested.
             break;
@@ -707,7 +748,14 @@ impl Controller<'_> {
         let waiting = demand["waiting"]
             .as_bool()
             .context("upgrade the coordinator to support runner demand")?;
-        if !waiting {
+        if !waiting
+            || (state.machine.is_none()
+                && h.shared
+                    .as_ref()
+                    .and_then(|s| s.cold_delay_seconds)
+                    .unwrap_or(0)
+                    > demand["age_seconds"].as_u64().unwrap_or(u64::MAX))
+        {
             return Ok(());
         }
         if self.cooling()? || (self.admission.is_some_and(|a| !a.allows().unwrap_or(false))) {
@@ -721,6 +769,9 @@ impl Controller<'_> {
             return Ok(());
         };
         if placement != Placement::ReuseVm && !h.start_limits.allows(&budget.starts, now()) {
+            return Ok(());
+        }
+        if placement == Placement::ReuseVm && !self.fits(state)? {
             return Ok(());
         }
         let create = placement == Placement::StartVm;
@@ -765,6 +816,7 @@ impl Controller<'_> {
             Job {
                 id: id.into(),
                 deadline: now() + 3600,
+                started_at: 0,
                 running: false,
             },
         );
@@ -823,9 +875,14 @@ impl Controller<'_> {
             "invalid registration"
         );
         self.launch(machine, id, jit)?;
-        state.jobs.get_mut(&slot).unwrap().running = true;
+        let job = state.jobs.get_mut(&slot).unwrap();
+        job.running = true;
+        job.started_at = now();
         save(&self.journal, state)?;
         self.record("started", now().saturating_sub(started))?;
+        if placement == Placement::ReuseVm {
+            self.record("reused", 0)?;
+        }
         eprintln!("{} slot {slot} started {id}", h.name);
         Ok(())
     }
@@ -1030,6 +1087,7 @@ mod tests {
                 0,
                 Job {
                     id: "ic-1".into(),
+                    started_at: 0,
                     running: true,
                     deadline: now() + 3600,
                 },
@@ -1136,6 +1194,7 @@ mod tests {
             0,
             Job {
                 id: "ic-1".into(),
+                started_at: 0,
                 running: true,
                 deadline: 500,
             },
@@ -1186,6 +1245,7 @@ mod tests {
                 slot,
                 Job {
                     id: format!("ic-{slot}"),
+                    started_at: 0,
                     running: true,
                     deadline: 3700,
                 },
