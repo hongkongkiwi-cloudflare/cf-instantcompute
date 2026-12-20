@@ -10,5 +10,6 @@ id=$(sudo incus image info smoke | awk '/^Fingerprint:/ {print $2}')
 [[ $id =~ ^[0-9a-f]{64}$ ]]
 config="$RUNNER_TEMP/incus.local.json"
 jq --arg image "$id" '.image=$image | .namespace="default" | .profile="default" | .daily_limit=1 | .cpus=1 | .memory_mib=512 | .deadline_seconds=60' examples/incus.json > "$config"
-sudo -H target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && echo verified' | grep -x verified
+sudo -H target/debug/ic batch --file "$config" --submit -- sh -ec 'id; test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && echo verified' | tee "$RUNNER_TEMP/ic-guest.log"
+grep -F verified "$RUNNER_TEMP/ic-guest.log"
 sudo incus list --format json | jq -e 'length==0'
