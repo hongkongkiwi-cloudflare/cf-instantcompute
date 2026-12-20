@@ -10,6 +10,25 @@ kubectl --context kind-ic-smoke label namespace instantcompute pod-security.kube
 docker pull docker.io/library/busybox:1.37
 ref=$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/busybox:1.37)
 config="$RUNNER_TEMP/kube.local.json"
-jq --arg image "docker.io/library/busybox@${ref##*@}" '.image=$image | .target="kind-ic-smoke" | del(.runtime_class) | .daily_limit=1 | .cpus=1 | .memory_mib=256 | .deadline_seconds=120' examples/kubernetes.json > "$config"
+jq --arg image "docker.io/library/busybox@${ref##*@}" '.image=$image | .target="kind-ic-smoke" | del(.runtime_class) | .daily_limit=3 | .start_limits["60"]=3 | .cpus=1 | .memory_mib=256 | .deadline_seconds=120' examples/kubernetes.json > "$config"
 target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token && echo verified' | grep -x verified
 kubectl --context kind-ic-smoke get jobs -n instantcompute -o json | jq -e '(.items|length)==1 and .items[0].status.succeeded==1'
+
+rc=0
+target/debug/ic batch --file "$config" --submit -- sh -ec 'echo stale >/tmp/ic-recovery-marker; exit 23' || rc=$?
+test "$rc" = 1
+jq '.deadline_seconds=15' "$config" > "$config.tmp"
+mv "$config.tmp" "$config"
+rc=0
+target/debug/ic batch --file "$config" --submit -- sh -ec 'test ! -e /tmp/ic-recovery-marker; echo fresh; sleep 90' >"$RUNNER_TEMP/deadline.log" || rc=$?
+test "$rc" = 1
+grep -x fresh "$RUNNER_TEMP/deadline.log"
+kubectl --context kind-ic-smoke get jobs -n instantcompute -o json | jq -e '
+  (.items|length)==3 and
+  all(.items[]; .spec.backoffLimit==0 and .spec.ttlSecondsAfterFinished==300) and
+  any(.items[].status.conditions[]; .type=="Failed" and .reason=="DeadlineExceeded")'
+kubectl --context kind-ic-smoke get pods -n instantcompute -o json | jq -e '
+  (.items|length)==3 and any(.items[]; .status.containerStatuses[0].state.terminated.exitCode==23)'
+jq -e '.used==3' "${config%.json}.batch-budget.json" >/dev/null
+kubectl --context kind-ic-smoke delete jobs -n instantcompute -l app.kubernetes.io/managed-by=instantcompute --cascade=foreground --wait --timeout=90s
+kubectl --context kind-ic-smoke get pods -n instantcompute -o json | jq -e '.items|length==0'
