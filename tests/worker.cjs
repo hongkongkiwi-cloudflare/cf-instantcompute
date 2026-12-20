@@ -45,6 +45,8 @@ const mf = new Miniflare({
     }),
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
+    ADMIN_TOKEN: "x".repeat(32),
+    FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
     GH_APP_ID: "123",
     GH_APP_KEY: privateKey.export({type:"pkcs1",format:"pem"}),
@@ -89,13 +91,13 @@ const mf = new Miniflare({
     return new Response("", { status: 404 });
   },
 });
-async function webhook(action,id=7,priv=true) {
+async function webhook(action,id=7,priv=true,job=123) {
   const body = JSON.stringify({
     action,
     installation:{id:42}, repository: { id, full_name: "org/repo", private: priv },
     workflow_job: {
-      id: 123,
-      runner_name: "ic-123",
+      id: job,
+      runner_name: "ic-"+job,
       labels: ["instantcompute-medium"],
     },
   });
@@ -113,6 +115,12 @@ async function webhook(action,id=7,priv=true) {
   ).text();
 }
 async function main() {
+  const api = (path,key,body={}) => mf.dispatchFetch("https://ic/"+path,{
+    method:"POST", headers:{Authorization:"Bearer "+key},body:JSON.stringify(body)
+  });
+  assert.equal((await mf.dispatchFetch("https://ic/dashboard")).status,200);
+  assert.equal((await api("admin","fake")).status,401);
+  assert.equal((await api("fleet","x".repeat(32))).status,401);
   const preview = async (token) =>
     mf.dispatchFetch("https://ic/preview", {
       method: "POST",
@@ -147,6 +155,21 @@ async function main() {
   assert.equal(seen.filter((x) => x === "POST /v1/machines").length, 1);
   assert(seen.includes("POST /v1/machines/m/exec"));
   assert(seen.includes("DELETE /v1/machines/m"));
+  n=0;
+  assert.equal(await webhook("queued",7,true,124),"accepted");
+  await new Promise(r=>setTimeout(r,3500));
+  const fleet=(op,agent="agent1")=>api("fleet","y".repeat(32),{op,agent,id:"ic-124",account:"docker1",label:"instantcompute-medium"});
+  assert.deepEqual(await (await fleet("claim")).json(),{id:"ic-124"});
+  assert.equal(await (await fleet("claim","other")).json(),null);
+  assert.equal((await (await fleet("ready","other")).json()).release,true);
+  assert.equal((await (await fleet("ready")).json()).jit,"mock-config");
+  assert.equal((await fleet("ready")).status,409);
+  assert.equal(await webhook("completed",7,true,124),"accepted");
+  assert.equal((await (await fleet("status")).json()).release,true);
+  assert.equal((await fleet("deleted")).status,200);
+  const report=await (await api("admin","x".repeat(32))).json();
+  assert.equal(report.jobs.find(x=>x.id==="ic-124").phase,"done");
+  assert(!JSON.stringify(report).includes("mock-config"));
 }
 main().finally(async () => {
   console.log(seen);

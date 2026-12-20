@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InstantCompute · Operations</title>
+<style>
+body{margin:auto;max-width:1080px;background:#0c1924;color:#ebf3f8;font:16px system-ui;padding:5vw}header,form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}b{color:#59dfbd}h1{letter-spacing:-1px}h2{font-size:18px;margin-top:36px}p,th{color:#9eb5c5}input,button{padding:12px;border:1px solid #425564;background:#132a39;color:inherit;border-radius:6px}button{background:#59dfbd;color:#0c1924;font-weight:bold;cursor:pointer}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}td,th{border-bottom:1px solid #263e50;padding:14px 12px;font-size:14px}section{overflow:auto}th{font-weight:500}progress{accent-color:#59dfbd}
+</style>
+<header><h1>Instant<b>Compute</b></h1><form><input type=password placeholder="Administrator token" required autocomplete=off aria-label="Administrator token"><button>Refresh</button></form></header>
+<p role=status>Enter the administrator token to view this deployment.</p>
+<main hidden><h2>Provider capacity</h2><section><table><thead><tr><th>Workspace<th>Daily usage<th>Remaining<th>Reserve<th>Next start (USD)<th>Extra starts</thead><tbody></tbody></table></section>
+<h2>Recent runner jobs</h2><section><table><thead><tr><th>Queued<th>Runner<th>Repository<th>Size<th>Account<th>Phase<th>Result</thead><tbody></tbody></table></section></main>
+<script>
+const q=s=>document.querySelector(s),[p,j]=document.querySelectorAll('tbody');
+function row(t,values){const r=t.insertRow();for(const v of values)r.insertCell().textContent=v??'—';return r}
+q('form').onsubmit=async e=>{
+e.preventDefault();q('main').hidden=true;p.replaceChildren();j.replaceChildren();
+try{const r=await fetch('/admin',{method:'POST',headers:{Authorization:'Bearer '+q('input').value},cache:'no-store'});
+if(!r.ok)throw Error();const d=await r.json();
+for(const a of d.accounts){const c=a.capacity,w=c?.windows.find(x=>x.window==='day');const tr=row(p,[a.name,w? w.used+' / '+w.included:'Unavailable',w?Math.max(0,w.included-w.used):null,a.reserve,c?.nextStartUSD,c?.extraStarts]);if(w?.included){const bar=document.createElement('progress');bar.max=w.included;bar.value=w.used;tr.cells[1].prepend(bar,' ')}}
+for(const x of d.jobs.sort((a,b)=>b.queued-a.queued))row(j,[x.queued?new Date(x.queued*1000).toLocaleString():null,x.id,x.repo,x.label,x.account,x.phase,x.result]);
+q('p').textContent=d.jobs.length+' recent jobs · '+d.leases+' capacity reservations · '+new Date().toLocaleTimeString();q('main').hidden=false
+}catch{q('p').textContent='Unable to load data. Check the token and retry.'}}
+</script></html>

@@ -1,3 +1,4 @@
+mod fleet;
 mod github;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -30,6 +31,21 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Preview or apply a self-hosted Worker and optional independent Pulumi stack
+    Setup {
+        #[arg(long)]
+        wrangler_config: PathBuf,
+        #[arg(long)]
+        pulumi_dir: Option<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Poll for fallback CI work using a local provider fleet
+    Fleet {
+        profiles: PathBuf,
+        #[arg(long)]
+        once: bool,
+    },
     /// Register and configure a GitHub App
     #[command(subcommand)]
     Github(github::Github),
@@ -300,6 +316,43 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Setup {
+            wrangler_config,
+            pulumi_dir,
+            apply,
+        } => {
+            let config = wrangler_config.canonicalize()?;
+            let deploy = |dry: bool| -> Result<()> {
+                let mut cmd = Command::new("wrangler");
+                cmd.current_dir(config.parent().context("missing Worker directory")?)
+                    .args(["deploy", "--keep-vars", "--config"])
+                    .arg(&config);
+                if dry {
+                    cmd.arg("--dry-run");
+                }
+                ensure!(cmd.status()?.success(), "Worker deploy failed");
+                Ok(())
+            };
+            deploy(true)?;
+            if let Some(dir) = pulumi_dir {
+                let mut cmd = Command::new("pulumi");
+                cmd.current_dir(dir);
+                if *apply {
+                    cmd.args(["up", "--yes"]);
+                } else {
+                    cmd.args(["preview", "--diff"]);
+                }
+                ensure!(cmd.status()?.success(), "Pulumi failed");
+            }
+            if *apply {
+                deploy(false)?;
+            }
+            0
+        }
+        Cmd::Fleet { profiles, once } => {
+            fleet::run(profiles, cli.coordinator.as_deref(), &c, *once)?;
+            0
+        }
         Cmd::Github(cmd) => {
             github::run(cmd, cli.coordinator.as_deref(), &c)?;
             0

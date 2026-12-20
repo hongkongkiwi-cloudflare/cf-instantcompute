@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir=$(mktemp -d)
+name="pc-ic-$(openssl rand -hex 6)"
+trap 'rm -rf "$dir"' EXIT
+umask 077
+printf '%s' '{"app.pandacode.cloud/settings":"{\"providers\":{\"docker\":{\"image\":\"ubuntu:24.04\"}}}"}' >"$dir/secrets.json"
+ic-panda "$dir" docker check
+ic-panda "$dir" docker create "$name"
+trap 'ic-panda "$dir" docker delete "$name"; rm -rf "$dir"' EXIT
+echo '"printf verified"' | ic-panda "$dir" docker exec "$name" | jq -e '.exitCode==0 and (.output|contains("verified"))'

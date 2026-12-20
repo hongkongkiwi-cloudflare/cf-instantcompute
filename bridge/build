@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+source_dir=${1:?path to trusted PandaCode checkout}
+out=${2:-"$HOME/.cargo/bin/ic-panda"}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git -C "$source_dir" archive HEAD | tar -xf - -C "$tmp"
+cd "$tmp/src-tauri"
+cp "$root/driver.rs" src/ic_driver.rs
+printf '\npub mod ic_driver;\n' >> src/lib.rs
+mkdir -p src/bin
+cat >src/bin/ic-panda.rs <<'RS'
+fn main(){
+ std::env::set_var("PANDACODE_SECRETS_FILE","1");
+ if let Err(e)=pandacode_lib::ic_driver::run(){eprintln!("{e}");std::process::exit(1)}
+}
+RS
+cargo build --locked --bin ic-panda
+install -m 755 "${CARGO_TARGET_DIR:-target}/debug/ic-panda" "$out"
+cp ../LICENSE "$out.LICENSE"

@@ -25,6 +25,7 @@ impl Scheduler {
             | "instantcompute"
             | "instantcompute-medium"
             | "instantcompute-instabox-medium" => (4, 8192),
+            "instantcompute-arm64" => (4, 8192),
             "instantcompute-small" => (2, 4096),
             "instantcompute-large" => (8, 16384),
             _ => return Response::ok("ignored"),
@@ -57,9 +58,11 @@ impl Scheduler {
                 if jobs.contains_key(&name) {
                     return Response::ok("duplicate");
                 }
-                jobs.insert(name, json!({"phase":"waiting","expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
+                jobs.insert(name, json!({"phase":"waiting","queued":now(),"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
             }
             Some("completed") => {
+                jobs.entry(name.clone())
+                    .or_insert_with(|| json!({"phase":"done","expires":now()+3600,"repo":repo}));
                 if let Some(j) = jobs.get_mut(&name)
                     && j["phase"] == "waiting"
                 {
@@ -70,12 +73,18 @@ impl Scheduler {
                     return Response::ok("cancelled");
                 };
                 if let Some(v) = jobs.get_mut(target)
+                    && v["phase"] != "done"
                     && (v["repo"] == repo
                         || (group.is_some()
                             && v["group"].as_u64() == group
                             && v["installation"].as_u64() == install))
                 {
-                    v["phase"] = json!("delete")
+                    v["conclusion"] = job["conclusion"].clone();
+                    v["phase"] = if v["fleet"].is_string() {
+                        json!("release")
+                    } else {
+                        json!("delete")
+                    }
                 }
             }
             _ => return Response::ok("ignored"),
@@ -93,18 +102,38 @@ impl Scheduler {
         {
             github::failure(&self.env, j, "No eligible capacity within 15 minutes").await;
         }
+        for j in jobs.values_mut() {
+            if j["expires"].as_u64().unwrap_or(0) <= now()
+                && j["machine"].is_string()
+                && j["cleanup_until"].is_null()
+                && j["phase"] != "done"
+            {
+                j["phase"] = json!("delete");
+                j["cleanup_until"] = json!(now() + 600);
+                j["expires"] = j["cleanup_until"].clone();
+            }
+        }
         jobs.retain(|_, j| j["expires"].as_u64().unwrap_or(0) > now());
         // Persist the selected account before creation. An interrupted alarm can
         // replay exactly the same request on that account with the same key.
         let mut pending = false;
-        if let Some((name, j)) = jobs.iter_mut().find(|(_, j)| j["phase"] == "waiting") {
+        if let Some((name, j)) = jobs
+            .iter_mut()
+            .filter(|(_, j)| j["phase"] == "waiting")
+            .min_by_key(|(_, j)| j["last_check"].as_u64().unwrap_or_default())
+        {
+            j["last_check"] = json!(now());
             pending = true;
-            if let Some(choice) = self.choose(pool, &Filter::default(), false).await? {
+            if j["label"] != "instantcompute-arm64"
+                && let Some(choice) = self.choose(pool, &Filter::default(), false).await?
+            {
                 j["phase"] = json!("creating");
                 j["account"] = json!(choice.account);
                 j["expires"] = json!(now() + 3600);
                 console_log!("reserved runner for {}", name);
                 store.put("jobs", &jobs).await?;
+            } else if j["label"] != "instantcompute-instabox-medium" {
+                j["fallback"] = json!(true);
             }
         }
         for (name, j) in jobs
@@ -199,26 +228,7 @@ impl Scheduler {
         Ok(pending)
     }
     async fn start(&self, a: &Account, machine: &str, name: &str, j: &Value) -> Result<()> {
-        let repo = j["repo"]
-            .as_str()
-            .ok_or_else(|| Error::RustError("missing repository".into()))?;
-        let group = j["group"].as_u64();
-        let scope = if group.is_some() {
-            format!("orgs/{}", repo.split('/').next().unwrap())
-        } else {
-            format!("repos/{repo}")
-        };
-        let body = json!({"name":name,"runner_group_id":group.unwrap_or(1),"labels":[j["label"]],"work_folder":"_work"});
-        let res = github::request(
-            &self.env,
-            j,
-            &format!("{scope}/actions/runners/generate-jitconfig"),
-            body,
-        )
-        .await?;
-        let jit = res["encoded_jit_config"]
-            .as_str()
-            .ok_or_else(|| Error::RustError("GitHub rejected registration".into()))?;
+        let jit = self.registration(name, j).await?;
         // Pass the short-lived config over stdin. Never send the GitHub credential to a guest.
         let script = r#"set -eu
 runner=$(find /opt /home /data /usr/local -type f -name Runner.Listener -print -quit 2>/dev/null || true)
@@ -244,5 +254,97 @@ kill -0 "$pid""#;
             return Err(Error::RustError("runner process failed".into()));
         }
         Ok(())
+    }
+
+    async fn registration(&self, name: &str, j: &Value) -> Result<String> {
+        let repo = j["repo"]
+            .as_str()
+            .ok_or_else(|| Error::RustError("missing repository".into()))?;
+        let group = j["group"].as_u64();
+        let scope = if group.is_some() {
+            format!("orgs/{}", repo.split('/').next().unwrap())
+        } else {
+            format!("repos/{repo}")
+        };
+        let body = json!({"name":name,"runner_group_id":group.unwrap_or(1),"labels":[j["label"]],"work_folder":"_work"});
+        let res = github::request(
+            &self.env,
+            j,
+            &format!("{scope}/actions/runners/generate-jitconfig"),
+            body,
+        )
+        .await?;
+        let jit = res["encoded_jit_config"]
+            .as_str()
+            .ok_or_else(|| Error::RustError("GitHub rejected registration".into()))?;
+        Ok(jit.to_owned())
+    }
+    pub(super) async fn report(&self, pool: &Pool) -> Result<Response> {
+        let mut accounts = vec![];
+        for a in &pool.accounts {
+            let cap = api(&self.env, a, "usage", Method::Get, None, None)
+                .await
+                .ok()
+                .and_then(|v| a.provider.capacity(&v));
+            accounts.push(json!({"name":a.name,"capacity":cap,"reserve":a.reserve}));
+        }
+        let jobs: Jobs = self.state.storage().get("jobs").await?.unwrap_or_default();
+        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"result":j["conclusion"]})).collect();
+        let mut r = Response::from_json(
+            &json!({"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+        )?;
+        r.headers_mut().set("Cache-Control", "no-store")?;
+        Ok(r)
+    }
+    pub(super) async fn fleet(&self, msg: Value) -> Result<Response> {
+        let store = self.state.storage();
+        let mut jobs: Jobs = store.get("jobs").await?.unwrap_or_default();
+        let Some(agent) = msg["agent"].as_str().filter(|s| valid_label(s)) else {
+            return Response::error("bad agent", 400);
+        };
+        if msg["op"] == "claim" {
+            let Some(account) = msg["account"].as_str().filter(|s| valid_label(s)) else {
+                return Response::error("bad account", 400);
+            };
+            if jobs
+                .values()
+                .any(|j| j["fleet"] == agent && j["phase"] != "done")
+            {
+                return Response::from_json(&Value::Null);
+            }
+            let Some((id, j)) = jobs.iter_mut().find(|(_, j)| {
+                j["phase"] == "waiting"
+                    && j["fallback"] == true
+                    && j["label"] == msg["label"]
+                    && j["expires"].as_u64().unwrap_or_default() > now()
+            }) else {
+                return Response::from_json(&Value::Null);
+            };
+            let reply = json!({"id":id});
+            j["phase"] = json!("claimed");
+            j["account"] = json!(account);
+            j["fleet"] = json!(agent);
+            j["expires"] = json!(now() + 3600);
+            store.put("jobs", jobs).await?;
+            return Response::from_json(&reply);
+        }
+        let id = msg["id"].as_str().unwrap_or("");
+        let Some(j) = jobs.get_mut(id).filter(|j| j["fleet"] == agent) else {
+            return Response::from_json(&json!({"release":true}));
+        };
+        let mut reply = json!({"release":j["phase"]=="release" || j["phase"]=="done" || j["expires"].as_u64().unwrap_or_default()<=now()});
+        match msg["op"].as_str() {
+            Some("ready") if j["phase"] == "claimed" && reply["release"] == false => {
+                reply["jit"] = json!(self.registration(id, j).await?);
+                j["phase"] = json!("running");
+            }
+            Some("status") => return Response::from_json(&reply),
+            Some("deleted") => {
+                j["phase"] = json!("done");
+            }
+            _ => return Response::error("invalid transition", 409),
+        }
+        store.put("jobs", jobs).await?;
+        Response::from_json(&reply)
     }
 }

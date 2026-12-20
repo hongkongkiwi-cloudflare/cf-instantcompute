@@ -22,6 +22,11 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
     if req.path() == "/health" {
         return Response::ok("ok");
     }
+    if req.path() == "/dashboard" && req.method() == Method::Get {
+        let r = Response::from_html(include_str!("dashboard.html"))?;
+        r.headers().set("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")?;
+        return Ok(r);
+    }
     if req.method() != Method::Post {
         return Response::error("POST required", 405);
     }
@@ -48,6 +53,20 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
                     .into(),
             ));
             req = Request::new_with_init("https://internal/github", &init)?;
+        }
+        "/admin" | "/fleet" => {
+            let key = if req.path() == "/fleet" {
+                "FLEET_TOKEN"
+            } else {
+                "ADMIN_TOKEN"
+            };
+            let header = req.headers().get("Authorization")?.unwrap_or_default();
+            if !env
+                .secret(key)
+                .is_ok_and(|s| s.to_string().len() >= 32 && header == format!("Bearer {s}"))
+            {
+                return Response::error("unauthorized", 401);
+            }
         }
         "/reserve" | "/preview" => {
             let header = req.headers().get("Authorization")?.unwrap_or_default();
@@ -160,6 +179,12 @@ impl DurableObject for Scheduler {
         let pool = config(&self.env)?;
         if req.path() == "/github" {
             return self.github(req.json().await?).await;
+        }
+        if req.path() == "/admin" {
+            return self.report(&pool).await;
+        }
+        if req.path() == "/fleet" {
+            return self.fleet(req.json().await?).await;
         }
         let f = match req.json::<Filter>().await {
             Ok(f) => f,

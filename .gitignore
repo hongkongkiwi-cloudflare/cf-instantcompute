@@ -7,3 +7,6 @@
 *.machines.json
 *.machines.lock
 pool.lock
+
+*.fleet-state.json
+*.fleet-state.lock

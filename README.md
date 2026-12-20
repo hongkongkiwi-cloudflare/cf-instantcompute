@@ -25,6 +25,12 @@ jobs:
 
 The coordinator receives a signed job event, checks capacity, registers a one-job runner and deletes its machine after completion. No preliminary routing job is required. For public repositories or automatic GitHub-hosted fallback use the [routing Action](#github-actions).
 
+## Provider fleets and operations
+
+Use [a local fleet](docs/fleet.md) for one Docker host, several authorized profiles or mixed providers. The optional helper exposes PandaCode’s 22-provider catalog. Support ranges from lifecycle operations to ephemeral CI. The generated helper is separate from InstantCompute. **This is a fork of PandaCode** (the optional helper). [PandaCode upstream](https://github.com/aicodeking/pandacode).
+
+Use `ic setup --wrangler-config worker/wrangler.toml` for a deployment preview. Add `--pulumi-dir PATH` for an already configured independent infrastructure stack. Add `--apply` to approve both changes. Wrangler owns the Worker and Durable Object. Pulumi runs first after a successful dry run. Changes are not transactional. Configure credentials separately through [Cloudflare setup](docs/cloudflare.md) and [GitHub registration](docs/runners.md).
+
 ## Quick start
 
 Use a recent Git with SHA-256 repository support. Install [stable Rust](https://rustup.rs/) and the [InstaBox CLI](https://instabox.sh/docs/quickstart). The latter is needed for machine commands. The router and API client can run on their own.
