@@ -38,6 +38,7 @@ Run `ic provider probe` to check local engine availability without launching a g
 | A Linux microVM for each job | [Experimental Firecracker backend using Kata and KVM](docs/firecracker.md) |
 | Shared queues, per-source priorities, rolling limits and dashboard controls | [Coordinator operations](docs/coordination.md) |
 | Provider capabilities and verification status | [Coverage matrix](docs/provider-audit.md) |
+| Lifecycle and restart tests | [Recovery checks](docs/certification.md) |
 
 ## GitLab, Azure Pipelines and other CI systems
 

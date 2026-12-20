@@ -11,24 +11,25 @@ docker pull docker.io/library/busybox:1.37
 ref=$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/busybox:1.37)
 config="$RUNNER_TEMP/kube.local.json"
 jq --arg image "docker.io/library/busybox@${ref##*@}" '.image=$image | .target="kind-ic-smoke" | del(.runtime_class) | .daily_limit=3 | .start_limits["60"]=3 | .cpus=1 | .memory_mib=256 | .deadline_seconds=120' examples/kubernetes.json > "$config"
-target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token && echo verified' | grep -x verified
+target/debug/ic batch --file "$config" --submit -- sh -ec 'test "$(id -u)" = 1000 && test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token && touch /tmp/ic-recovery-marker && echo verified' | grep -x verified
 kubectl --context kind-ic-smoke get jobs -n instantcompute -o json | jq -e '(.items|length)==1 and .items[0].status.succeeded==1'
 
 rc=0
-target/debug/ic batch --file "$config" --submit -- sh -ec 'echo stale >/tmp/ic-recovery-marker; exit 23' || rc=$?
+target/debug/ic batch --file "$config" --submit -- sh -ec 'test ! -e /tmp/ic-recovery-marker; exit 23' || rc=$?
 test "$rc" = 1
 jq '.deadline_seconds=15' "$config" > "$config.tmp"
 mv "$config.tmp" "$config"
 rc=0
-target/debug/ic batch --file "$config" --submit -- sh -ec 'test ! -e /tmp/ic-recovery-marker; echo fresh; sleep 90' >"$RUNNER_TEMP/deadline.log" || rc=$?
+target/debug/ic batch --file "$config" --submit -- sh -ec 'sleep 90' || rc=$?
 test "$rc" = 1
-grep -x fresh "$RUNNER_TEMP/deadline.log"
+# A deadline can remove its Pod before kubectl logs runs. The Job retains the result.
 kubectl --context kind-ic-smoke get jobs -n instantcompute -o json | jq -e '
   (.items|length)==3 and
   all(.items[]; .spec.backoffLimit==0 and .spec.ttlSecondsAfterFinished==300) and
-  any(.items[].status.conditions[]; .type=="Failed" and .reason=="DeadlineExceeded")'
+  ([.items[].status.conditions[] | select(.type=="Failed" and .status=="True")]|length)==2 and
+  any(.items[]; .spec.activeDeadlineSeconds==15 and any(.status.conditions[]; .type=="Failed" and .status=="True" and .reason=="DeadlineExceeded"))'
 kubectl --context kind-ic-smoke get pods -n instantcompute -o json | jq -e '
-  (.items|length)==3 and any(.items[]; .status.containerStatuses[0].state.terminated.exitCode==23)'
+  (.items|length)<=3 and all(.items[]; .status.containerStatuses[0].restartCount==0) and any(.items[]; .status.containerStatuses[0].state.terminated.exitCode==23)'
 jq -e '.used==3' "${config%.json}.batch-budget.json" >/dev/null
 kubectl --context kind-ic-smoke delete jobs -n instantcompute -l app.kubernetes.io/managed-by=instantcompute --cascade=foreground --wait --timeout=90s
 kubectl --context kind-ic-smoke get pods -n instantcompute -o json | jq -e '.items|length==0'

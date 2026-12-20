@@ -1,5 +1,7 @@
 # Provider and API coverage
 
+See [lifecycle and failure-recovery checks](certification.md) for the test matrix and how to reproduce it.
+
 Compared the installed bridge's `ic-panda providers` IDs against [PandaCode's sandbox registry at 17a9f20](https://github.com/aicodeking/pandacode/blob/17a9f20bfb53d7d4c527414f9c1a7e8f9d78a743/src-tauri/src/cloud/sandbox.rs). All 22 matched. The bridge was built against c268c75. A matching registry does not verify API compatibility or end-to-end CI.
 
 | Providers | Evidence and boundary |
