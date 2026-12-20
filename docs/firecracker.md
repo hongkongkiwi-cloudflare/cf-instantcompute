@@ -28,7 +28,7 @@ The configuration check is offline. The CI check uses one start and verifies the
 runs-on: instantcompute-shared-pool-firecracker-x64
 ```
 
-ARM hosts use the `-arm64` suffix. Shared slots mean multiple independent guests on the Linux host. Auto discovery excludes Firecracker. The dedicated label is reserved by the native controller. Restrict Worker grants to the actual Firecracker agent too. A grant authenticates a controller and cannot attest to its underlying hardware.
+ARM hosts use the `-arm64` suffix. Shared slots mean multiple independent guests on the Linux host. Auto enrollment checks for a configured Firecracker runtime before Docker and Podman. The dedicated label is reserved by the native controller. Restrict Worker grants to the actual Firecracker agent too. A grant authenticates a controller and cannot attest to its underlying hardware.
 
 The adapter uses `io.containerd.run.kata-fc.v2` with the devmapper snapshotter. It does not provision the host, configure storage, enable nested virtualization, or install a shim. A failed launch consumes its reservation. Inspect `ic logs fc.local.json` and the host's containerd diagnostics before retrying.
 

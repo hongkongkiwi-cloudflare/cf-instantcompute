@@ -20,6 +20,40 @@ impl Grant {
         }
         Some(Self(Some(Value::Array(rules.clone()))))
     }
+    pub fn reuse(&self, msg: &Value, job: &Value, first: &Value, time: u64) -> bool {
+        fn host(a: &Value) -> Option<&str> {
+            let (prefix, index) = a.as_str()?.rsplit_once('-')?;
+            (!prefix.is_empty() && index.parse::<usize>().ok()? < 16).then_some(prefix)
+        }
+        let Some(prefix) = host(&msg["agent"]) else {
+            return false;
+        };
+        self.0
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|rules| {
+                rules.iter().any(|r| {
+                    r["allow_host_reuse"] == true
+                        && r["agent"] == msg["agent"]
+                        && r["account"] == msg["account"]
+                        && r["label"] == msg["label"]
+                        && r["repo"] == job["repo"]
+                })
+            })
+            && msg["label"].as_str().is_some_and(|l| {
+                l.starts_with("instantcompute-shared-") || l == "instantcompute-linux-arm64"
+            })
+            && host(&first["fleet"]) == Some(prefix)
+            && first["account"] == msg["account"]
+            && first["route"] == msg["label"]
+            && first["repo"] == job["repo"]
+            && first["label"] == job["label"]
+            && first["reused"] == false
+            && first["registered"] == true
+            && first["claimed"]
+                .as_u64()
+                .is_some_and(|t| time >= t && time - t < 3500)
+    }
     pub fn permits(&self, msg: &Value, job: Option<&Value>) -> bool {
         let Some(rules) = &self.0 else {
             return job.is_none_or(|j| j["label"] == msg["label"]);
@@ -151,8 +185,10 @@ impl Scheduler {
         if self.paused().await? {
             return Ok(false);
         }
-        let raw = self.env.var("FLEET_BUDGET").ok();
-        let rates = self.env.var("FLEET_START_LIMITS").ok();
+        // Scoped workload limits still apply to every claim on a warm host.
+        let reuse = job["reused"] == true;
+        let raw = self.env.var("FLEET_BUDGET").ok().filter(|_| !reuse);
+        let rates = self.env.var("FLEET_START_LIMITS").ok().filter(|_| !reuse);
         let scopes = self.env.var("FLEET_SCOPES").ok();
         if scopes.is_none() && raw.is_none() && rates.is_none() {
             return Ok(true);
@@ -200,6 +236,31 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reuse_requires_same_authorized_live_host() {
+        let msg =
+            json!({"agent":"a-prod-0-1","account":"a","label":"instantcompute-shared-linux-x64"});
+        let mut rule = msg.clone();
+        rule["repo"] = json!("org/repo");
+        rule["allow_host_reuse"] = json!(true);
+        let grant = Grant(Some(json!([rule])));
+        let mut first = json!({"fleet":"a-prod-0-0","account":"a","repo":"org/repo","label":msg["label"],"route":msg["label"],"claimed":100,"registered":true,"reused":false});
+        assert!(grant.reuse(&msg, &rule, &first, 101));
+        assert!(!Grant(None).reuse(&msg, &rule, &first, 101));
+        assert!(!grant.reuse(&msg, &rule, &first, 3600));
+        for (field, value) in [
+            ("registered", json!(false)),
+            ("reused", json!(true)),
+            ("account", json!("b")),
+            ("fleet", json!("a-prod-1-0")),
+            ("repo", json!("org/other")),
+        ] {
+            let old = first[field].take();
+            first[field] = value;
+            assert!(!grant.reuse(&msg, &rule, &first, 101));
+            first[field] = old;
+        }
+    }
     #[test]
     fn scoped_rate_and_concurrency() {
         let rules = serde_json::from_value(

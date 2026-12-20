@@ -63,6 +63,26 @@ fn metadata(engine: &str, row: &Value) -> Result<(String, String)> {
     };
     Ok((format!("sha256:{hash}"), arch.into()))
 }
+const ENGINES: [&str; 4] = ["apple", "firecracker", "docker", "podman"];
+pub fn probe(tag: &str) -> Result<()> {
+    ensure!(valid_tag(tag), "invalid local image tag");
+    let mut selected = None;
+    let mut engines = vec![];
+    for name in ENGINES {
+        match choose(name, tag) {
+            Ok((_, digest, arch)) => {
+                selected.get_or_insert(name);
+                engines.push(json!({"engine":name,"available":true,"image":digest,"arch":arch}))
+            }
+            Err(e) => engines.push(json!({"engine":name,"available":false,"reason":e.to_string()})),
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"selected":selected,"engines":engines}))?
+    );
+    Ok(())
+}
 pub(super) fn choose(request: &str, tag: &str) -> Result<(String, String, String)> {
     ensure!(valid_tag(tag), "invalid local image tag");
     if request == firecracker::ENGINE {
@@ -70,7 +90,7 @@ pub(super) fn choose(request: &str, tag: &str) -> Result<(String, String, String
         return Ok((request.to_owned(), id, arch));
     }
     let mut errors = vec![];
-    for engine in ["apple", "docker", "podman"] {
+    for engine in ENGINES {
         if request != "auto" && request != engine {
             continue;
         }
@@ -104,6 +124,7 @@ pub(super) fn choose(request: &str, tag: &str) -> Result<(String, String, String
 impl Controller<'_> {
     pub(super) fn apple_start(&self, name: &str, id: &str, image: &str) -> Result<()> {
         self.local_check()?;
+        let guest = self.host.shared.as_ref().context("missing guest")?;
         self.docker(
             None,
             &[
@@ -119,9 +140,9 @@ impl Controller<'_> {
                 "--ulimit",
                 "nproc=512:512",
                 "--cpus",
-                "2",
+                &guest.cpus().to_string(),
                 "--memory",
-                "4g",
+                &format!("{}m", guest.memory()),
                 "--user",
                 "1000:1000",
                 self.host.snapshot.as_deref().unwrap_or(TAG),

@@ -30,6 +30,10 @@ impl Controller<'_> {
         }
     }
     fn api(&self, method: reqwest::Method, path: &str) -> Result<RequestBuilder> {
+        #[cfg(test)]
+        if self.url.scheme() == "http" && self.url.host_str() == Some("127.0.0.1") {
+            return Ok(self.client.request(method, self.url.join(path)?));
+        }
         let a = self.account();
         Ok(self
             .client
@@ -47,9 +51,9 @@ impl Controller<'_> {
     pub(super) fn request(&self, id: &str) -> Value {
         let mut body = json!({"name":id,"deleteAfterSeconds":7200,"autoSuspendAfterSeconds":0,"vault":false,"secrets":[],"envSecrets":[]});
         if let Some(shared) = &self.host.shared {
-            let cpus = (2 * shared.slots).max(4).next_power_of_two();
+            let cpus = (shared.cpus() * shared.slots).max(4).next_power_of_two();
             body["vcpus"] = json!(cpus);
-            body["memMiB"] = json!(cpus * 2048);
+            body["memMiB"] = json!((cpus * 2048).max(shared.memory() * shared.slots));
         }
         if let (Some(cpu), Some(mem)) = (self.host.vcpus, self.host.memory_mib) {
             body["vcpus"] = json!(cpu);
@@ -58,6 +62,15 @@ impl Controller<'_> {
         if let Some(gpu) = &self.host.gpu {
             body["snapshotId"] = json!(self.host.snapshot);
             body["gpu"] = json!(gpu);
+            return body;
+        }
+        if let Some(id) = self
+            .host
+            .shared
+            .as_ref()
+            .and_then(|s| s.host_snapshot.as_ref())
+        {
+            body["snapshotId"] = json!(id);
             return body;
         }
         body["templateId"] = match self.host.label.as_str() {
@@ -163,7 +176,7 @@ impl Controller<'_> {
         }
         Ok(())
     }
-    fn exec(&self, machine: &str, mut body: Value, input: &str) -> Result<()> {
+    fn exec(&self, machine: &str, body: Value, input: &str) -> Result<()> {
         ensure!(safe_id(machine), "invalid machine");
         if let Some(api) = self.sandbox() {
             return api.exec(
@@ -180,6 +193,14 @@ impl Controller<'_> {
                 input,
             );
         }
+        ensure!(
+            self.remote_status(machine, body, input)? == 0,
+            "guest command failed"
+        );
+        Ok(())
+    }
+    fn remote_status(&self, machine: &str, mut body: Value, input: &str) -> Result<i64> {
+        ensure!(safe_id(machine), "invalid machine");
         body["stdin"] = json!(input);
         body["noHistory"] = json!(true);
         body["timeoutSeconds"] = json!(180);
@@ -189,14 +210,65 @@ impl Controller<'_> {
             .send()?
             .error_for_status()?
             .json()?;
-        ensure!(result["exitCode"] == 0, "guest command failed");
-        Ok(())
+        result["exitCode"]
+            .as_i64()
+            .context("missing guest exit code")
+    }
+    pub(super) fn probe_runtime(&self, machine: &str, shared: &Shared) -> Result<Runtime> {
+        let policy = shared.runtime();
+        if shared.mode.is_none() && shared.runtime.is_none() {
+            return Ok(Runtime::Docker);
+        }
+        let script = format!(
+            "cpus={}\nmemory={}\npolicy={}\nimage='{}'\n{}",
+            shared.cpus(),
+            shared.memory(),
+            serde_json::to_value(policy)?.as_str().unwrap(),
+            shared.image,
+            include_str!("probe.sh")
+        );
+        let code = self.remote_status(machine, json!({"cmd":script}), "")?;
+        let selected = match code {
+            0 => Runtime::Firecracker,
+            41 => Runtime::Docker,
+            42 => Runtime::Podman,
+            _ => anyhow::bail!("no usable guest runtime for {policy:?}"),
+        };
+        ensure!(
+            policy == Runtime::Auto || policy == selected,
+            "runtime mismatch"
+        );
+        eprintln!("{} selected {selected:?}", self.host.name);
+        Ok(selected)
+    }
+    fn engine(&self) -> Result<&'static [&'static str]> {
+        Ok(
+            match read::<State>(&self.journal)?
+                .runtime
+                .unwrap_or(Runtime::Docker)
+            {
+                Runtime::Docker => &["docker"],
+                Runtime::Podman => &["podman"],
+                Runtime::Firecracker => &[
+                    "nerdctl",
+                    "--namespace",
+                    "instantcompute",
+                    "--snapshotter",
+                    "devmapper",
+                ],
+                Runtime::Auto => anyhow::bail!("missing resolved runtime"),
+            },
+        )
     }
     pub(super) fn docker(&self, machine: Option<&str>, args: &[&str], input: &str) -> Result<()> {
         if let Some(m) = machine {
-            let argv: Vec<_> = std::iter::once("docker")
-                .chain(args.iter().copied())
-                .collect();
+            let mut argv = self.engine()?.to_vec();
+            if argv[0] == "nerdctl" && args[0] == "run" {
+                argv.extend(["run", "--runtime", firecracker::RUNTIME]);
+                argv.extend_from_slice(&args[1..]);
+            } else {
+                argv.extend_from_slice(args);
+            }
             return self.exec(m, json!({"argv":argv}), input);
         }
         ensure!(self.host.key_env.is_none(), "missing remote host");
@@ -244,10 +316,20 @@ impl Controller<'_> {
         // Only remove our labelled container. A timed-out container may already be gone.
         let name = format!("ic-runner-{id}");
         let filter = format!("label=ic.job={id}");
-        let script = format!(
-            "set -eu; ids=$(docker ps -aq --filter '{filter}' --filter 'name=^/{name}$'); if [ -n \"$ids\" ]; then docker rm -f \"$ids\"; fi"
-        );
         if let Some(m) = machine {
+            ensure!(safe_id(id), "invalid job id");
+            let engine = self.engine()?.join(" ");
+            let script = format!(
+                r#"set -eu
+ids=$({engine} ps -aq --filter '{filter}')
+if [ -n "$ids" ]; then
+    actual=$({engine} inspect --format '{{{{.Name}}}}' "$ids")
+    test "$actual" = '/{name}' || test "$actual" = '{name}'
+    {engine} rm -f -v "$ids"
+fi
+left=$({engine} ps -aq --filter '{filter}')
+test -z "$left""#
+            );
             return self.exec(m, json!({"cmd":script}), "");
         }
         if self.host.provider == "apple" {
@@ -285,7 +367,8 @@ impl Controller<'_> {
     pub(super) fn prepare_guest(&self, machine: Option<&str>, id: &str, probe: &str) -> Result<()> {
         if let Some(s) = &self.host.shared {
             let name = format!("ic-runner-{id}");
-            if machine.is_some() {
+            // Explicit host policies fetch the immutable image once during setup.
+            if machine.is_some() && s.mode.is_none() && s.runtime.is_none() {
                 self.docker(machine, &["pull", &s.image], "")?
             }
             if self.host.provider == "apple" {
@@ -305,8 +388,8 @@ impl Controller<'_> {
                         "--cap-drop=ALL",
                         "--security-opt=no-new-privileges",
                         "--pids-limit=512",
-                        "--cpus=2",
-                        "--memory=4g",
+                        &format!("--cpus={}", s.cpus()),
+                        &format!("--memory={}m", s.memory()),
                         "--user=1000:1000",
                         &s.image,
                         "sleep",

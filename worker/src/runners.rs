@@ -332,7 +332,7 @@ kill -0 "$pid""#;
             .get("paused_accounts")
             .await?
             .unwrap_or_default();
-        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"]})).collect();
+        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"reused":j["reused"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
             &json!({"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
@@ -382,6 +382,7 @@ kill -0 "$pid""#;
             {
                 return Response::from_json(&Value::Null);
             }
+            let first = msg["reuse"].as_str().and_then(|id| jobs.get(id)).cloned();
             let Some((id, j)) = jobs
                 .iter_mut()
                 .filter(|(_, j)| {
@@ -394,6 +395,12 @@ kill -0 "$pid""#;
             else {
                 return Response::from_json(&Value::Null);
             };
+            j["reused"] = json!(
+                first
+                    .as_ref()
+                    .is_some_and(|v| grant.reuse(&msg, j, v, now()))
+            );
+            j["registered"] = json!(false);
             // Reserve before exposing the claim. Failed handoffs stay charged.
             if !self.charge(j, false).await? {
                 return Response::from_json(&Value::Null);
@@ -422,6 +429,7 @@ kill -0 "$pid""#;
         match msg["op"].as_str() {
             Some("ready") if j["phase"] == "claimed" && reply["release"] == false => {
                 reply["jit"] = json!(self.registration(id, j).await?);
+                j["registered"] = json!(true);
                 j["phase"] = json!("running");
             }
             Some("status") => return Response::from_json(&reply),
@@ -435,6 +443,7 @@ kill -0 "$pid""#;
                 {
                     j["phase"] = json!("waiting");
                     j["retried"] = json!(true);
+                    j["reused"] = Value::Null;
                     j["expires"] = json!(j["queued"].as_u64().unwrap() + 900);
                     j["fleet"] = Value::Null;
                     j["account"] = Value::Null;

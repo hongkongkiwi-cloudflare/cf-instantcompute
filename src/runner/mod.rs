@@ -46,6 +46,7 @@ mod guest;
 mod inventory;
 mod local;
 pub use inventory::inventory;
+pub use local::probe;
 mod ops;
 pub mod quotas;
 mod sandbox;
@@ -147,8 +148,68 @@ struct Host {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_jobs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_age_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpus: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory_mib: Option<usize>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime: Option<Runtime>,
+    #[serde(default = "one")]
     slots: usize,
     image: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Sequential,
+    Concurrent,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Runtime {
+    Auto,
+    Firecracker,
+    Docker,
+    Podman,
+}
+impl Shared {
+    fn cpus(&self) -> usize {
+        self.cpus.unwrap_or(2)
+    }
+    fn memory(&self) -> usize {
+        self.memory_mib.unwrap_or(4096)
+    }
+    fn reusable(&self, state: &State, t: u64) -> bool {
+        t < state
+            .born
+            .saturating_add(self.max_age_seconds.unwrap_or(3500))
+            && self.max_jobs.is_none_or(|limit| state.assigned < limit)
+    }
+    fn mode(&self) -> Mode {
+        if self.slots == 1 {
+            Mode::Sequential
+        } else {
+            Mode::Concurrent
+        }
+    }
+    fn runtime(&self) -> Runtime {
+        self.runtime.unwrap_or(if self.mode.is_some() {
+            Runtime::Auto
+        } else {
+            Runtime::Docker
+        })
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Budget {
@@ -179,6 +240,12 @@ impl Budget {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
+    assigned: u32,
+    #[serde(default)]
+    runtime: Option<Runtime>,
+    #[serde(default)]
+    first_job: Option<String>,
     binding: Option<Value>,
     machine: Option<String>,
     pending: bool,
@@ -270,7 +337,11 @@ impl Config {
                 ensure!(
                     !p.label
                         .starts_with("instantcompute-shared-pool-firecracker-")
-                        || a.provider == firecracker::ENGINE,
+                        || (a.provider == firecracker::ENGINE
+                            || (a.provider == "instabox"
+                                && p.shared
+                                    .as_ref()
+                                    .is_some_and(|s| s.runtime() == Runtime::Firecracker))),
                     "reserved Firecracker label requires Kata Firecracker"
                 );
                 if let Some(gpu) = &p.gpu {
@@ -390,6 +461,36 @@ impl Config {
                         "Windows accounts must explicitly accept license charges"
                     );
                     if let Some(s) = &h.shared {
+                        ensure!(
+                            s.mode.is_none_or(|m| m == s.mode()),
+                            "sequential requires one slot and concurrent requires at least two"
+                        );
+                        ensure!(
+                            s.runtime.is_none() || h.provider == "instabox",
+                            "shared.runtime is only for InstaBox hosts"
+                        );
+                        ensure!(
+                            (1..=64).contains(&s.cpus())
+                                && (128..=262144).contains(&s.memory())
+                                && s.poll_seconds.is_none_or(|n| (1..=300).contains(&n)),
+                            "invalid guest CPU, memory or polling interval"
+                        );
+                        ensure!(
+                            s.max_jobs != Some(0)
+                                && s.max_age_seconds.is_none_or(|n| (1..=3500).contains(&n)),
+                            "invalid host lifecycle limits"
+                        );
+                        ensure!(
+                            h.provider == "instabox"
+                                || (s.max_jobs.is_none() && s.max_age_seconds.is_none()),
+                            "host rotation requires InstaBox"
+                        );
+                        ensure!(
+                            s.host_snapshot
+                                .as_deref()
+                                .is_none_or(|id| h.provider == "instabox" && safe_id(id)),
+                            "invalid shared host snapshot"
+                        );
                         let digest = if h.key_env.is_some() {
                             s.image
                                 .split_once("@sha256:")
@@ -437,8 +538,12 @@ impl Host {
             return None;
         }
         if state.machine.is_some() {
-            return (self.shared.is_some() && self.key_env.is_some() && time < state.born + 3500)
-                .then_some(Placement::ReuseVm);
+            return (self.key_env.is_some()
+                && self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|s| s.reusable(state, time)))
+            .then_some(Placement::ReuseVm);
         }
         if self.daily_limit.is_some_and(|limit| used >= limit) {
             return None;
@@ -465,6 +570,9 @@ struct Controller<'a> {
 }
 impl Controller<'_> {
     fn call(&self, slot: usize, op: &str, id: &str) -> Result<Value> {
+        self.request_slot(slot, op, id, None)
+    }
+    fn request_slot(&self, slot: usize, op: &str, id: &str, reuse: Option<&str>) -> Result<Value> {
         if let Some(d) = self.direct {
             return d.call(self, op, id);
         }
@@ -474,7 +582,7 @@ impl Controller<'_> {
             .client
             .post(self.url.clone())
             .bearer_auth(&self.token)
-            .json(&json!({"op":op,"id":id,"agent":agent,"account":h.account,"label":h.label}))
+            .json(&json!({"reuse":reuse,"op":op,"id":id,"agent":agent,"account":h.account,"label":h.label}))
             .send()?
             .error_for_status()?
             .json()?)
@@ -517,10 +625,15 @@ impl Controller<'_> {
         let remote = h.key_env.is_some();
         if state.jobs.is_empty()
             && let Some(machine) = state.machine.as_ref()
-            && (drain || now() >= state.idle_until || now() >= state.born + 3500)
+            && (drain
+                || now() >= state.idle_until
+                || !h.shared.as_ref().is_some_and(|s| s.reusable(&state, now())))
         {
             self.delete(machine)?;
             state.machine = None;
+            state.first_job = None;
+            state.runtime = None;
+            state.assigned = 0;
             state.binding = None;
             save(&self.journal, &state)?;
         }
@@ -534,8 +647,9 @@ impl Controller<'_> {
             let warm = !drain
                 && job.running
                 && now() < job.deadline
-                && h.idle_seconds > 0
-                && now() < state.born + 3500;
+                && (h.idle_seconds > 0
+                    || (remote && h.shared.as_ref().is_some_and(|s| s.mode.is_some())))
+                && h.shared.as_ref().is_some_and(|s| s.reusable(&state, now()));
             if h.shared.is_some() && (!remote || state.jobs.len() > 1 || warm) {
                 self.remove_container(state.machine.as_deref(), &job.id)?;
             }
@@ -545,6 +659,9 @@ impl Controller<'_> {
             {
                 self.delete(id)?;
                 state.machine = None;
+                state.first_job = None;
+                state.runtime = None;
+                state.assigned = 0;
                 save(&self.journal, &state)?;
             }
             self.call(slot, "deleted", &job.id)?;
@@ -557,42 +674,62 @@ impl Controller<'_> {
                 }
             }
             save(&self.journal, &state)?;
-            return Ok(false);
+            // The old guest is gone and the release was acknowledged. Offer the
+            // slot immediately, even when no idle retention was requested.
+            break;
         }
         if drain {
             return Ok(state.jobs.is_empty());
         }
+        self.admit(&mut state, binding)?;
+        if state.jobs.is_empty()
+            && now() >= state.idle_until
+            && let Some(id) = &state.machine
+        {
+            self.delete(id)?;
+            state.machine = None;
+            state.first_job = None;
+            state.runtime = None;
+            state.assigned = 0;
+            state.binding = None;
+            save(&self.journal, &state)?;
+        }
+        Ok(false)
+    }
+    fn admit(&self, state: &mut State, binding: Value) -> Result<()> {
+        let h = self.host;
+        let remote = h.key_env.is_some();
         let slots = h.shared.as_ref().map_or(1, |s| s.slots);
         let Some(slot) = (0..slots).find(|i| !state.jobs.contains_key(i)) else {
-            return Ok(false);
+            return Ok(());
         };
         let demand = self.call(slot, "demand", "")?;
         let waiting = demand["waiting"]
             .as_bool()
             .context("upgrade the coordinator to support runner demand")?;
         if !waiting {
-            return Ok(false);
+            return Ok(());
         }
         if self.cooling()? || (self.admission.is_some_and(|a| !a.allows().unwrap_or(false))) {
-            return Ok(false);
+            return Ok(());
         }
         let guard = lock(&self.budget)?;
         let mut budget: Budget = read(&self.budget)?;
         let day = now() / 86400;
         budget.rollover(now())?;
-        let Some(placement) = h.placement(&state, budget.used, waiting, now()) else {
-            return Ok(false);
+        let Some(placement) = h.placement(state, budget.used, waiting, now()) else {
+            return Ok(());
         };
         if placement != Placement::ReuseVm && !h.start_limits.allows(&budget.starts, now()) {
-            return Ok(false);
+            return Ok(());
         }
         let create = placement == Placement::StartVm;
-        if self.prefer_peer(&state)? {
-            return Ok(false);
+        if self.prefer_peer(state)? {
+            return Ok(());
         }
         if create && !self.capacity()? {
             self.record("unavailable", 0)?;
-            return Ok(false);
+            return Ok(());
         }
         if !remote {
             self.local_check()?
@@ -605,7 +742,7 @@ impl Controller<'_> {
             let total = totals.entry(day).or_default();
             let cost = h.start_cost_cents.context("missing start price")?;
             if cost > limit.saturating_sub(*total) {
-                return Ok(false);
+                return Ok(());
             }
             *total += cost;
             Some((guard, path, totals))
@@ -613,9 +750,14 @@ impl Controller<'_> {
             None
         };
         let started = now();
-        let reply = self.call(slot, "claim", "")?;
+        let reuse = if placement == Placement::ReuseVm {
+            state.first_job.as_deref()
+        } else {
+            None
+        };
+        let reply = self.request_slot(slot, "claim", "", reuse)?;
         let Some(id) = reply["id"].as_str() else {
-            return Ok(false);
+            return Ok(());
         };
         ensure!(safe_id(id) && id.starts_with("ic-"), "invalid job ID");
         state.jobs.insert(
@@ -632,15 +774,21 @@ impl Controller<'_> {
             save(path, &totals)?
         }
         if create {
+            state.runtime = None;
+            state.first_job = Some(id.to_owned());
+            state.assigned = 0;
             let mut bytes = [0u8; 16];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
             state.owner = Some(format!("{:032x}", u128::from_le_bytes(bytes)));
+        }
+        if remote {
+            state.assigned = state.assigned.saturating_add(1);
         }
         if placement != Placement::ReuseVm {
             budget.reserve(h, now())?;
             save(&self.budget, &budget)?
         }
-        save(&self.journal, &state)?;
+        save(&self.journal, state)?;
         if placement != Placement::ReuseVm {
             self.record("reserved", 0)?;
         }
@@ -649,11 +797,17 @@ impl Controller<'_> {
             let (machine, op) = self.create(id, state.owner.as_deref().unwrap())?;
             state.pending = false;
             state.machine = Some(machine);
-            save(&self.journal, &state)?;
+            save(&self.journal, state)?;
             drop(guard);
             self.wait(&op)?;
         } else {
             drop(guard)
+        }
+        if create && let Some(shared) = &h.shared {
+            let runtime =
+                self.probe_runtime(state.machine.as_deref().context("missing host")?, shared)?;
+            state.runtime = Some(runtime);
+            save(&self.journal, state)?;
         }
         let machine = state.machine.as_deref();
         self.prepare(machine, id)?;
@@ -670,10 +824,10 @@ impl Controller<'_> {
         );
         self.launch(machine, id, jit)?;
         state.jobs.get_mut(&slot).unwrap().running = true;
-        save(&self.journal, &state)?;
+        save(&self.journal, state)?;
         self.record("started", now().saturating_sub(started))?;
         eprintln!("{} slot {slot} started {id}", h.name);
-        Ok(false)
+        Ok(())
     }
 }
 pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Result<()> {
@@ -775,7 +929,14 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
                             eprintln!("{}: {e}", controller.host.name)
                         }
                     }
-                    std::thread::sleep(Duration::from_secs(10))
+                    std::thread::sleep(Duration::from_secs(
+                        controller
+                            .host
+                            .shared
+                            .as_ref()
+                            .and_then(|s| s.poll_seconds)
+                            .unwrap_or(10),
+                    ))
                 }
             });
         }
@@ -833,6 +994,173 @@ mod tests {
     }
     fn hosts(v: Value) -> Result<Vec<Host>> {
         serde_json::from_value::<Config>(v)?.hosts()
+    }
+    #[test]
+    fn handoff_does_not_create_a_second_machine() -> Result<()> {
+        use std::io::{BufRead, BufReader, Read};
+        for fail_cleanup in [true, false] {
+            let mut cfg = example();
+            let pool = &mut cfg["accounts"][0]["pools"][1];
+            pool["shared"]["slots"] = json!(1);
+            pool["shared"]["mode"] = json!("sequential");
+            let h = hosts(cfg)?;
+            let mut c = controller(&h[2]);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            c.client = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(3))
+                .build()?;
+            c.url = reqwest::Url::parse(&format!("http://{}/fleet", listener.local_addr()?))?;
+            let tmp =
+                env::temp_dir().join(format!("ic-handoff-{}-{fail_cleanup}", std::process::id()));
+            fs::create_dir_all(&tmp)?;
+            c.journal = tmp.join("state.json");
+            c.budget = tmp.join("budget.json");
+            let mut state = State {
+                machine: Some("warm".into()),
+                runtime: Some(Runtime::Podman),
+                first_job: Some("ic-1".into()),
+                assigned: 1,
+                born: now(),
+                ..State::default()
+            };
+            state.jobs.insert(
+                0,
+                Job {
+                    id: "ic-1".into(),
+                    running: true,
+                    deadline: now() + 3600,
+                },
+            );
+            save(&c.journal, &state)?;
+            save(
+                &c.budget,
+                &Budget {
+                    day: now() / 86400,
+                    used: 10,
+                    ..Budget::default()
+                },
+            )?;
+            let mock = std::thread::spawn(move || {
+                let mut seen = vec![];
+                let mut replies = vec![
+                    json!({"release":true}),
+                    json!({"exitCode":if fail_cleanup {1}else{0}}),
+                ];
+                if !fail_cleanup {
+                    replies.extend([
+                        json!({}),
+                        json!({"waiting":true}),
+                        json!({"id":"ic-2"}),
+                        json!({"exitCode":0}),
+                        json!({"exitCode":0}),
+                        json!({"jit":"dummy"}),
+                        json!({"exitCode":0}),
+                    ]);
+                }
+                for response in replies {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut input = BufReader::new(&stream);
+                    let mut length = 0;
+                    for line in input.by_ref().lines() {
+                        let line = line.unwrap().to_lowercase();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(n) = line.strip_prefix("content-length: ") {
+                            length = n.parse().unwrap();
+                        }
+                    }
+                    let mut data = vec![0; length];
+                    input.read_exact(&mut data).unwrap();
+                    seen.push(serde_json::from_slice::<Value>(&data).unwrap());
+                    let body = response.to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                seen
+            });
+            let result = c.step(false);
+            let after: State = read(&c.journal)?;
+            let budget: Budget = read(&c.budget)?;
+            fs::remove_dir_all(tmp)?;
+            assert_eq!(budget.used, 10);
+            assert_eq!(after.machine.as_deref(), Some("warm"));
+            if fail_cleanup {
+                assert!(result.is_err());
+                assert_eq!(after.jobs[&0].id, "ic-1");
+            } else {
+                assert!(!result?);
+                assert_eq!(after.jobs[&0].id, "ic-2");
+                assert!(after.jobs[&0].running);
+                assert_eq!(after.assigned, 2);
+            }
+            let seen = mock.join().unwrap();
+            assert!(seen[1]["cmd"].as_str().unwrap().contains("podman rm"));
+            if !fail_cleanup {
+                assert_eq!(seen[2]["op"], "deleted");
+                assert_eq!(seen[3]["op"], "demand");
+                assert_eq!(seen[4]["reuse"], "ic-1");
+                assert_eq!(seen[5]["argv"][0], "podman");
+                assert_eq!(seen[5]["argv"][1], "run");
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn sequential_reuses_exhausted_host_only_after_release() {
+        let mut v = example();
+        let s = &mut v["accounts"][0]["pools"][1]["shared"];
+        s["mode"] = json!("sequential");
+        s["slots"] = json!(1);
+        s["max_jobs"] = json!(2);
+        s["max_age_seconds"] = json!(300);
+        s["host_snapshot"] = json!("golden");
+        let h = hosts(v.clone()).unwrap();
+        let host = &h[2];
+        assert_eq!(controller(host).request("ic-1")["snapshotId"], "golden");
+        assert_eq!(host.shared.as_ref().unwrap().runtime(), Runtime::Auto);
+        let mut state = State {
+            machine: Some("m".into()),
+            assigned: 1,
+            born: 100,
+            ..State::default()
+        };
+        state.jobs.insert(
+            0,
+            Job {
+                id: "ic-1".into(),
+                running: true,
+                deadline: 500,
+            },
+        );
+        assert_eq!(host.placement(&state, 10, true, 200), None);
+        state.jobs.clear();
+        assert_eq!(
+            host.placement(&state, 10, true, 200),
+            Some(Placement::ReuseVm)
+        );
+        assert_eq!(host.placement(&state, 10, true, 400), None);
+        state.assigned = 2;
+        assert_eq!(host.placement(&state, 10, true, 200), None);
+        for (field, value) in [
+            ("slots", json!(2)),
+            ("mode", json!("concurrent")),
+            ("runtime", json!("unknown")),
+            ("max_jobs", json!(0)),
+            ("poll_seconds", json!(0)),
+            ("cpus", json!(0)),
+            ("memory_mib", json!(0)),
+            ("max_age_seconds", json!(3501)),
+        ] {
+            let mut bad = v.clone();
+            bad["accounts"][0]["pools"][1]["shared"][field] = value;
+            assert!(hosts(bad).is_err(), "{field}");
+        }
     }
     #[test]
     fn queue_spends_starts_only_on_new_vms() {

@@ -172,7 +172,7 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         } else {
             println!(
                 "{}",
-                json!({"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
+                json!({"mode":h.shared.as_ref().map(Shared::mode),"runtime":state.runtime,"host_assignments":state.assigned,"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }

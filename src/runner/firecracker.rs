@@ -1,7 +1,7 @@
 //! Local Kata Firecracker guests. Never use the containerd default runtime.
 use super::*;
 pub const ENGINE: &str = "firecracker";
-const RUNTIME: &str = "io.containerd.run.kata-fc.v2";
+pub(super) const RUNTIME: &str = "io.containerd.run.kata-fc.v2";
 
 pub fn command() -> Command {
     let mut cmd = Command::new("nerdctl");

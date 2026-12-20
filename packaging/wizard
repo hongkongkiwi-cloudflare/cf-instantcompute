@@ -5,13 +5,13 @@ printf 'Agent name [builder] '
 read -r agent
 printf 'Private owner/repository (leave empty for Worker mode) '
 read -r repo
-printf 'Source [auto, apple, docker, podman, instabox, boat, e2b, daytona] '
+printf 'Source [auto, apple, firecracker, docker, podman, instabox, boat, e2b, daytona] '
 read -r provider
 provider=${provider:-auto}
 printf 'UTC daily start limit [blank for none] '
 read -r limit
 case "$provider" in
-  auto|apple|docker|podman) mode=--local-only; set --;;
+  auto|apple|firecracker|docker|podman) mode=--local-only; set --;;
   instabox|boat|e2b|daytona)
     mode=
     printf 'Environment variable name for API key (never enter the key here) '

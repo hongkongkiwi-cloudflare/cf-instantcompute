@@ -12,6 +12,12 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
+## Reuse a host across jobs
+
+One rented machine can run jobs **sequentially** or **concurrently**. Each job starts in a new guest. For example, four slots serving three full batches can run 12 jobs on one provider start. Runtime and machine-size charges still apply.
+
+Run `ic provider probe` to check local engine availability without launching a guest. For rented Linux hosts, choose automatic runtime selection or require an exact engine. See [host reuse and isolation](docs/reuse.md) and the [mixed pool example](examples/reuse.json).
+
 ## Choose an execution environment
 
 | Need | Start here |

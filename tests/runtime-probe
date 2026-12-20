@@ -1,0 +1,28 @@
+#!/bin/sh
+# The sourced probe invokes both stub commands dynamically. Hide all real binaries.
+# shellcheck disable=SC2329,SC2123
+# Exercise host selection without any daemon or real devices.
+set -eu
+probe=$(dirname "$0")/../src/runner/probe.sh
+check() {
+    expected=$1
+    result=0
+    (
+        policy=$2
+        env_engine=$3
+        image=test cpus=2 memory=4096
+        docker() { [ "$env_engine" = docker ]; }
+        podman() { [ "$env_engine" = podman ]; }
+        PATH=/nonexistent
+        export policy image cpus memory
+        # shellcheck disable=SC1090
+        . "$probe"
+    ) || result=$?
+    test "$result" = "$expected"
+}
+check 41 auto docker
+check 42 auto podman
+check 1 auto unavailable
+check 1 firecracker docker
+check 1 docker podman
+check 42 podman podman

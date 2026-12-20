@@ -78,6 +78,11 @@ impl LimitArgs {
 }
 #[derive(Subcommand)]
 enum ProviderCmd {
+    /// Inspect local engines and a pinned Linux image without starting a guest
+    Probe {
+        #[arg(long, default_value = "ic-runner:local")]
+        image: String,
+    },
     /// Update only specified limits. Clear first to replace all limits
     Limits {
         name: String,
@@ -629,6 +634,7 @@ fn main() -> Result<std::process::ExitCode> {
         }
         Cmd::Provider(cmd) => {
             match cmd {
+                ProviderCmd::Probe { image } => runner::probe(image)?,
                 ProviderCmd::List => runner::providers(),
                 ProviderCmd::Limits {
                     name,

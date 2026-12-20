@@ -1,0 +1,51 @@
+{
+  "agent": "builds",
+  "accounts": [
+    {
+      "name": "primary",
+      "provider": "instabox",
+      "key_env": "IB_PRIMARY",
+      "daily_limit": 10,
+      "reserve": 20,
+      "pools": [
+        {
+          "name": "clean",
+          "label": "instantcompute-linux-x64",
+          "max_hosts": 2
+        },
+        {
+          "name": "tests",
+          "label": "instantcompute-shared-linux-x64",
+          "shared": {
+            "slots": 4,
+            "image": "ghcr.io/example/runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "concurrent",
+            "runtime": "auto",
+            "max_jobs": 24,
+            "max_age_seconds": 3000,
+            "poll_seconds": 3,
+            "cpus": 2,
+            "memory_mib": 3072
+          },
+          "idle_seconds": 60
+        },
+        {
+          "name": "serial",
+          "label": "instantcompute-shared-pool-serial-x64",
+          "shared": {
+            "slots": 1,
+            "image": "ghcr.io/example/runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "mode": "sequential",
+            "runtime": "auto",
+            "max_jobs": 24,
+            "max_age_seconds": 3000,
+            "poll_seconds": 3,
+            "cpus": 2,
+            "memory_mib": 3072
+          },
+          "idle_seconds": 0
+        }
+      ]
+    }
+  ]
+}
