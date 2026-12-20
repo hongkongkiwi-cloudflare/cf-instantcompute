@@ -38,6 +38,9 @@ pub enum Task {
     Shell,
     /// Run a command, optionally copying the committed tree from HEAD
     Run {
+        /// Require an isolated network namespace with loopback only
+        #[arg(long)]
+        offline: bool,
         /// Narrow CPU and memory below the configured slot ceiling
         #[arg(long)]
         cpu: Option<usize>,
@@ -87,6 +90,9 @@ pub enum Task {
 impl Task {
     fn probe(&self) -> &'static str {
         match self {
+            Self::Run { offline: true, .. } => {
+                r#"command -v tar && test "$(ls /sys/class/net)" = lo"#
+            }
             Self::Run { .. } => "command -v tar",
             Self::Check { .. } | Self::Shell => "command -v sh",
             Self::Forgejo => "command -v forgejo-runner && command -v git",
@@ -358,13 +364,20 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
     let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
     let mut hosts = cfg.hosts()?;
     if let Task::Run {
-        cpu, memory_mib, ..
+        cpu,
+        memory_mib,
+        offline,
+        ..
     } = task
     {
         hosts.retain_mut(|h| {
             let Some(s) = h.shared.as_mut() else {
                 return false;
             };
+            if *offline && !matches!(h.provider.as_str(), "docker" | "podman") {
+                return false;
+            }
+            s.offline = *offline;
             if cpu.is_some_and(|n| n == 0 || n > s.cpus())
                 || memory_mib.is_some_and(|n| n < 128 || n > s.memory())
             {

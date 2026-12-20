@@ -13,6 +13,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --locked --bin ic && tests/batch-contract target/debug/ic
+      - run: tests/tunnel-contract target/debug/ic
       - name: Run a restricted Kubernetes Job on an ephemeral cluster
         if: github.event_name == 'push'
         timeout-minutes: 8

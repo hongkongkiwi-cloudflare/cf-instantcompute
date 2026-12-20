@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Assert SSH forwarding and local expiry without opening sockets."""
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+import time
+
+ic = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    ssh = work / "ssh"
+    ssh.write_text(f"#!{sys.executable}\n" + """
+import json, sys, time
+with open("events","a") as f:
+    print(json.dumps(sys.argv[1:]),file=f)
+if "-L" in sys.argv:
+    time.sleep(20)
+""")
+    ssh.chmod(0o700)
+    def run(op, *args):
+        return subprocess.run([ic,"--config","empty.json",op,"3000","--via","builder",
+                               "--expires","1s",*args],env={"PATH":tmp,"HOME":tmp},
+                               cwd=tmp,timeout=5,capture_output=True)
+    assert run("share","--user","-bad").returncode != 0
+    assert not (work/"events").exists()
+    start=time.monotonic()
+    assert run("expose","--listen","8000").returncode == 0
+    assert 0.9 < time.monotonic()-start < 5
+    assert run("share","--user","dev").returncode == 0
+    local,prepare,remote=map(json.loads,(work/"events").read_text().splitlines())
+    assert local[local.index("-L")+1]=="127.0.0.1:8000:127.0.0.1:3000"
+    directory=prepare[-1].split()[-1]
+    assert "mkdir -m 700" in prepare[-1] and directory.startswith("/tmp/ic-")
+    assert remote[remote.index("-R")+1]==directory+"/preview.sock:127.0.0.1:3000"
+    assert remote[remote.index("-l")+1]=="dev"
+    for args in [local,prepare,remote]:
+        assert "-oStrictHostKeyChecking=yes" in args and "-a" in args
+print("tunnel contracts passed")

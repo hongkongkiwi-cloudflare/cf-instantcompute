@@ -40,6 +40,7 @@ impl Admission {
 pub mod batch;
 pub mod ci;
 pub mod tools;
+pub mod tunnel;
 pub use billing::reconcile;
 mod daytona;
 mod direct;
@@ -150,6 +151,8 @@ struct Host {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
+    #[serde(skip)]
+    offline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cold_delay_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

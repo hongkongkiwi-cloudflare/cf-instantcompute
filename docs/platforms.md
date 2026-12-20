@@ -64,3 +64,18 @@ Batch mode defaults to rendering. Both examples also set zero daily starts. The 
 4. **Dedicated sandboxes** suit short jobs. Keep E2B and Daytona dedicated. Evaluate [Modal](https://modal.com/docs/guide/sandboxes) for short sandbox lifetimes and [Sprites](https://docs.sprites.dev/working-with-sprites/) for persistent development environments. Require clean resets, scoped credential delivery, quota visibility and verified deletion before adding shared placement.
 
 See the [provider audit](provider-audit.md) for native adapters, bridge coverage and outstanding live checks.
+
+## Offline tasks and private previews
+
+`ic ci --file runner.local.json run --offline --checkout -- cargo test --offline` requires a Docker or Podman slot. It disables the network and checks that only loopback is visible before running the command. Bake dependencies into a trusted image for offline tests. The checkout includes committed files only.
+
+For development services use an existing OpenSSH account and trusted host alias. Configure key authentication and verify the host key first. Use a dedicated alias without other forwards. The service must already be reachable at 127.0.0.1 on the originating machine.
+
+```sh
+ic expose 3000 --via builder --listen 8000 --expires 1h
+ic share 3000 --via builder --user dev --expires 15m
+```
+
+`expose` connects local port 8000 to port 3000 on the remote machine. Other users on your workstation can reach loopback. Keep application authentication enabled. `share` forwards local port 3000 to a Unix socket in a private directory on the remote machine. The remote account must allow forwarding and provide a POSIX shell. The account and machine administrators can access the socket. From that account use `curl --unix-socket /tmp/ic-…/preview.sock http://localhost/` with the path printed by the CLI.
+
+Both commands run in the foreground with a 24-hour maximum and SSH agent forwarding disabled. Use Ctrl-C to end the session early. A disconnect may leave a stale socket directory. These commands neither create accounts nor send invitations. They require existing SSH access and do not provide public URLs.

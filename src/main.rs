@@ -118,6 +118,20 @@ enum ProviderCmd {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Forward a remote loopback service to local loopback for a limited time
+    Expose {
+        #[command(flatten)]
+        preview: runner::tunnel::Preview,
+        #[arg(long)]
+        listen: Option<std::num::NonZeroU16>,
+    },
+    /// Share a local loopback service with an existing remote Unix account over SSH
+    Share {
+        #[command(flatten)]
+        preview: runner::tunnel::Preview,
+        #[arg(long)]
+        user: String,
+    },
     /// Inspect, enroll or serve an existing machine
     #[command(subcommand)]
     Host(runner::tools::HostCommand),
@@ -582,6 +596,14 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Expose { preview, listen } => {
+            preview.open(*listen, None)?;
+            0
+        }
+        Cmd::Share { preview, user } => {
+            preview.open(None, Some(user))?;
+            0
+        }
         Cmd::Host(cmd) => {
             cmd.execute(cli.coordinator.as_deref())?;
             0

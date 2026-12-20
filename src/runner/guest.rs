@@ -293,6 +293,17 @@ impl Controller<'_> {
             return self.exec(m, json!({"argv":argv}), input);
         }
         ensure!(self.host.key_env.is_none(), "missing remote host");
+        let offline_args;
+        let args = if args[0] == "run" && self.host.shared.as_ref().is_some_and(|s| s.offline) {
+            ensure!(
+                matches!(self.host.provider.as_str(), "docker" | "podman"),
+                "unsupported offline runtime"
+            );
+            offline_args = [&args[..1], &["--network=none"], &args[1..]].concat();
+            offline_args.as_slice()
+        } else {
+            args
+        };
         let mut engine = local::command(&self.host.provider);
         if self.host.provider == firecracker::ENGINE && args[0] == "run" {
             firecracker::launch(&mut engine, args);

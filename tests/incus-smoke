@@ -13,3 +13,18 @@ jq --arg image "$id" '.image=$image | .namespace="default" | .profile="default" 
 sudo -H target/debug/ic batch --file "$config" --submit -- sh -ec 'id; test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && echo verified' | tee "$RUNNER_TEMP/ic-guest.log"
 grep -F verified "$RUNNER_TEMP/ic-guest.log"
 sudo incus list --format json | jq -e 'length==0'
+
+if [[ ! -c /dev/kvm ]]; then
+    echo '::notice::KVM unavailable. Incus VM test skipped.'
+    exit 0
+fi
+sudo incus profile copy default vm-ci
+sudo incus profile set vm-ci security.secureboot=false
+sudo incus image copy images:debian/12 local: --vm --alias smoke-vm
+vm_id=$(sudo incus image info smoke-vm | awk '/^Fingerprint:/ {print $2}')
+[[ $vm_id =~ ^[0-9a-f]{64}$ ]]
+vm_config="$RUNNER_TEMP/vm.local.json"
+jq --arg image "$vm_id" '.image=$image | .provider="incus-vm" | .profile="vm-ci" | .memory_mib=2048' "$config" > "$vm_config"
+sudo -H target/debug/ic batch --file "$vm_config" --submit -- sh -ec 'id; test "$(id -u)" = 1000 && test "$(id -g)" = 1000 && echo vm-verified' | tee "$RUNNER_TEMP/ic-vm.log"
+grep -F vm-verified "$RUNNER_TEMP/ic-vm.log"
+sudo incus list --format json | jq -e 'length==0'
