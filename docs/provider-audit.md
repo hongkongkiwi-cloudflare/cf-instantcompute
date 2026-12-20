@@ -29,3 +29,30 @@ Compared the installed bridge's `ic-panda providers` IDs against [PandaCode's sa
 4. Define a Rust capability interface for OS, architecture, image, sizing, health, quota, command delivery and cleanup. Add a provider only after passing the same lifecycle suite. Pin and periodically compare the upstream registry and supported operations.
 
 Run `tests/bridge-contract` with the optional helper on PATH for an offline check of registry IDs, route and capability metadata types, and rejection of relative profile paths for every ID. This check never provisions resources. The native [Firecracker backend](firecracker.md) is independent of that registry.
+
+## Backend selection for 0.8
+
+Choose a workload boundary before choosing a vendor. An API that can run a command may lack the background execution, registration, guest reset and cleanup support a runner needs. The classifications below describe what to evaluate next. They do not confer live certification.
+
+| Placement target | Recommendation | Qualification test |
+| --- | --- | --- |
+| Existing Linux hosts and private clusters | Start here when paid starts are disabled. Use a local engine, a restricted Kubernetes namespace or a restricted Incus project. | Verify UID, network policy, capacity and cleanup. The [Incus canary](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/actions/runs/50637782181) exercised both a system container and a QEMU VM. The [Kubernetes canary](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/actions/runs/50636652292) ran a restricted Job on kind. |
+| InstaBox, Boat | First candidates for multiple isolated jobs per paid start. Use sequential mode for bursts that fit a single slot and concurrent mode when CPU and RAM permit. | Prove fresh workspace, peak resource use, observed provider starts and deletion. KVM must work inside the specific allocation. |
+| EC2, Google Compute Engine, Azure VMs | Consider selected VM families for nested workloads. Treat cloud region, VM family, OS, capacity, storage and network costs as independent constraints. Azure DevOps integration does not provision Azure VMs. | Verify the specific SKU and VM configuration, then boot a real guest before granting credentials. See [provider priorities](platforms.md#provider-priorities) and [Azure Dsv5](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dsv5-series). |
+| DigitalOcean, Vultr, Hetzner | Enroll an existing machine first. Consider [Vultr bare metal](https://docs.vultr.com/product-overviews/bare-metal) or dedicated hardware if nested guests are essential. | Verify access to KVM, host ownership and out-of-band cleanup. Keep ordinary VMs eligible for simpler container jobs. |
+| RunPod | Use GPU-specific jobs with a single workload and an explicit price. [RunPod's Pod guide](https://docs.runpod.io/pods/manage-pods) lists Docker Compose as unsupported. | Verify driver/runtime compatibility, accelerator allocation, disk retention and stop versus terminate billing. |
+| E2B, Daytona, Modal, Vercel, Cloudflare Sandboxes | Prefer a fresh sandbox per short task. [Vercel](https://vercel.com/docs/sandbox) uses Firecracker internally. The [Cloudflare Sandbox security model](https://developers.cloudflare.com/sandbox/sdk/concepts/security/) describes its isolation boundary. | Check maximum lifetime, secure command transport, egress and cleanup. Managed VM isolation alone gives no assurance of guest KVM access. |
+| Runloop, Tensorlake | Validate adapters together using [Runloop's migration tests](https://docs.runloop.ai/docs/transitions/runloop-to-tensorlake-validation). Track [Tensorlake concurrency](https://docs.tensorlake.ai/faqs/pricing-limits-faq) separately from start caps. | Compare code/file round trips, suspension, timeouts and deletion before migrating workloads. |
+| CodeSandbox, Blaxel, Freestyle, Sprites | Evaluate for interactive development and previews. Sprites is a prospective integration outside the bridge. | Check persistence and reset semantics, access revocation and residual disk charges before allowing CI. |
+| Colab | Retain as an experimental bridge target for compatible workloads. [Colab Enterprise idle shutdown](https://docs.cloud.google.com/colab/docs/idle-shutdown) needs explicit review. | Confirm product-specific automation rights, background runtime and availability. |
+| Railway, AWS AgentCore | Keep out of runner placement. Use the existing project or interpreter lifecycle only. | Reassess if the upstream adapter gains complete runner lifecycle support. See [AgentCore session management](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/code-interpreter-session-characteristics.html). |
+
+## Release evidence
+
+An upgrade to stable support for a new backend should include all of the following.
+
+- Record the tested image digest, client version, OS, architecture, isolation runtime and actual guest identity. A passing probe establishes eligibility only.
+- Test success, nonzero exit, cancellation, coordinator downtime, lost create response and a failed delete. Verify recovery from the journal. Avoid automatic retry while ownership is uncertain.
+- Confirm that credentials, processes, caches and uncommitted files cannot cross job boundaries. Check the relevant network and filesystem policies on the real target.
+- Compare provider start counters and invoices before and after sequential and concurrent runs. Record active slots, queue delay and cost per successful job. Keep a source disabled if billing is uncertain.
+- Drain, upgrade, roll back and restore an encrypted backup. Reconcile final inventory with the provider and the CI control plane. Keep evidence containing account or deployment details private.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Process-level tests with isolated stub clients. Never contact a cluster."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -64,3 +65,35 @@ elif 'launch' in a and os.environ['OUTCOME']=='Ambiguous':
         run(engine,'Complete',True,1)
         assert log.read_text()==before
 print('batch contracts passed')
+
+# Many independent clients on a shared ledger must never overrun a rolling cap.
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    cfg = json.loads((root/'examples/kubernetes.json').read_text())
+    cfg.update(daily_limit=50, start_limits={'3600':10})
+    (work/'burst.json').write_text(json.dumps(cfg))
+    client=work/'kubectl'
+    client.write_text(f"#!{sys.executable}\n" + """
+import json, sys
+op=sys.argv[6]
+if op=='create':
+    json.load(sys.stdin)
+    with open('creates','a') as f:
+        print('create',file=f)
+    print('{"metadata":{"uid":"test"}}')
+elif op=='get':
+    print('{"metadata":{"uid":"test"},"status":{"conditions":[{"type":"Complete","status":"True"}]}}')
+elif op!='logs':
+    sys.exit(99)
+""")
+    client.chmod(0o700)
+    def attempt(_):
+        return subprocess.run([binary,'--config','empty.json','batch','--file','burst.json',
+                               '--submit','--','id'], cwd=tmp, capture_output=True,
+                              env=dict(PATH=tmp,HOME=tmp),timeout=30)
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results=list(pool.map(attempt,range(150)))
+    assert sum(r.returncode==0 for r in results)==10
+    assert sum(b'quota exhausted' in r.stderr for r in results)==140
+    assert len((work/'creates').read_text().splitlines())==10
+print('concurrent quota contract passed')

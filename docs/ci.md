@@ -12,7 +12,7 @@ Choose the entry point based on where the job waits.
 | `ic ci gitlab` | GitLab Runner inside a fresh guest | At most one GitLab shell job |
 | `ic ci azure` | The Azure Pipelines agent inside a fresh guest | One Azure job |
 
-The `ic ci` commands use local Apple container, Docker, Podman or experimental [Firecracker](firecracker.md) capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
+The `ic ci` commands use local Apple container, Docker, Podman or experimental [Firecracker](firecracker.md), Kata, gVisor or nerdctl capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
 
 ## Test without CI accounts
 
@@ -128,3 +128,7 @@ Install the native client and Git in your own pinned image. Run only trusted job
 | `woodpecker --server ci.example.org:9000` | `IC_WOODPECKER_SECRET` | [Woodpecker agent](https://woodpecker-ci.org/docs/administration/configuration/agent) with TLS and one workflow |
 
 Use a separate restricted registration for each simultaneous daemon and host execution labels. The two Actions-compatible daemons can receive multiple jobs before the guest expires. Registration, server-side expiry and revocation remain operator responsibilities. The adapter passes credentials through stdin. Test client availability with `ic ci --file ci.local.json check forgejo gitea woodpecker`. These integrations still need validation against real servers.
+
+## Cluster steps and offline execution
+
+Use [batch mode](platforms.md#kubernetes) for a single command on Kubernetes or Incus. Use [offline CI](platforms.md#offline-tasks-and-private-previews) for Docker and Podman commands that require only loopback.
