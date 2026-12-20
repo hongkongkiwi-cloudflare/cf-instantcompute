@@ -12,10 +12,12 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 ## Quick start
 
-Install [stable Rust](https://rustup.rs/) and the [InstaBox CLI](https://instabox.sh/docs/quickstart). The latter is needed for machine commands. The router and API client can run on their own.
+Use a recent Git with SHA-256 repository support. Install [stable Rust](https://rustup.rs/) and the [InstaBox CLI](https://instabox.sh/docs/quickstart). The latter is needed for machine commands. The router and API client can run on their own.
 
 ```sh
-cargo install --locked --git https://github.com/hongkongkiwi-cloudflare/cf-instantcompute cf-instantcompute
+git clone --depth 1 https://github.com/hongkongkiwi-cloudflare/cf-instantcompute
+cd cf-instantcompute
+cargo install --locked --path .
 ic --help
 ic add primary IB_PRIMARY --runner instabox-medium --reserve 10
 ic accounts
@@ -87,7 +89,7 @@ jobs:
     needs: route
     runs-on: ${{ needs.route.outputs.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo test --locked
 ```
 
