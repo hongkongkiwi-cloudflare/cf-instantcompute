@@ -1,7 +1,10 @@
 #!/bin/sh
 # Fetch one public release and verify its archive before installing the executable.
 set -eu
-version=${1:-v0.3.1}
+version=${1:-v0.4.0}
+if [ "$version" = latest ]; then
+  version=$(gh release view -R hongkongkiwi-cloudflare/cf-instantcompute --json tagName --jq .tagName)
+fi
 case "$version" in v[0-9]* ) ;; *) exit 2;; esac
 case "$version" in *[!v0-9.]*) exit 2;; esac
 case "$(uname -s)" in Darwin) os=macos;; Linux) os=linux;; *) exit 2;; esac
@@ -23,6 +26,9 @@ if command -v sha256sum >/dev/null; then
   printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -
 else
   printf '%s  %s\n' "$expected" "$asset" | shasum -a 256 -c -
+fi
+if [ "${IC_VERIFY_ATTESTATION:-0}" = 1 ]; then
+  gh attestation verify "$asset" --repo hongkongkiwi-cloudflare/cf-instantcompute --signer-workflow hongkongkiwi-cloudflare/cf-instantcompute/.github/workflows/release.yml
 fi
 tar -xzf "$asset" ic
 test -f ic && test ! -L ic || exit 1

@@ -31,6 +31,13 @@ struct Cli {
     command: Cmd,
 }
 #[derive(Subcommand)]
+enum RunnerAction {
+    /// Install the per-user runner service
+    Install,
+    /// Remove the per-user runner service
+    Remove,
+}
+#[derive(Subcommand)]
 enum ProviderCmd {
     List,
     Add {
@@ -42,6 +49,13 @@ enum ProviderCmd {
         /// Remote snapshot or local engine image tag
         #[arg(long, visible_alias = "image")]
         snapshot: Option<String>,
+        /// Dedicated InstaBox guest platform and explicit billing acknowledgement
+        #[arg(long,value_parser=["windows-x64","macos-arm64"])]
+        platform: Option<String>,
+        #[arg(long, requires = "platform")]
+        accept_windows_license: bool,
+        #[arg(long, requires = "platform")]
+        accept_24h_minimum: bool,
         #[arg(long, default_value_t = 1)]
         daily_limit: u32,
         #[arg(long, default_value = "runner.local.json")]
@@ -98,6 +112,11 @@ enum Cmd {
         #[arg(long)]
         prometheus: bool,
     },
+    /// Install or remove the per-user runner, or run interactive setup or upgrade
+    Service {
+        #[arg(value_parser=["install","remove","wizard","upgrade"])]
+        action: String,
+    },
     /// Preview or apply a self-hosted Worker and optional independent Pulumi stack
     Setup {
         #[arg(long)]
@@ -110,6 +129,8 @@ enum Cmd {
     /// Scale dedicated VMs and shared hosts via GitHub directly or a Worker
     #[command(alias = "serve")]
     Runner {
+        #[command(subcommand)]
+        action: Option<RunnerAction>,
         #[arg(default_value = "runner.local.json")]
         config: PathBuf,
         /// Validate configuration without contacting any service
@@ -147,9 +168,15 @@ enum Cmd {
     Accounts,
     /// Fetch current quota windows and next start prices
     #[command(alias = "usage")]
-    Status,
+    Status {
+        #[arg(long)]
+        runner: Option<PathBuf>,
+    },
     /// Check CLI and live quota access
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        runner: Option<PathBuf>,
+    },
     /// Select a workspace or a GitHub runner
     Route {
         #[arg(long)]
@@ -388,6 +415,50 @@ fn forward(cli: &Cli, c: &Client, pool: &Pool, path: &Path, args: &[String]) -> 
     }
     Ok(exit(result))
 }
+fn service(action: &str) -> Result<i32> {
+    let exe = env::current_exe()?;
+    let mut paths = vec![
+        exe.parent()
+            .context("missing executable directory")?
+            .to_path_buf(),
+    ];
+    paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+    let mut cmd = if cfg!(windows) {
+        ensure!(
+            matches!(action, "install" | "remove"),
+            "use ic init and the Windows release package"
+        );
+        let mut c = Command::new("powershell.exe");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "& {{ {} }} {}",
+                include_str!("../packaging/service.ps1"),
+                if action == "remove" { "-Remove" } else { "" }
+            ),
+        ]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        let script = match action {
+            "wizard" => include_str!("../packaging/wizard"),
+            "upgrade" => include_str!("../packaging/install"),
+            _ => include_str!("../packaging/service"),
+        };
+        c.args(["-c", script, "ic"]);
+        if action == "upgrade" {
+            c.env("IC_BIN_DIR", exe.parent().unwrap())
+                .env("IC_VERIFY_ATTESTATION", "1")
+                .arg("latest");
+        } else if action != "wizard" {
+            c.arg(action);
+        }
+        c
+    };
+    Ok(exit(cmd.env("PATH", env::join_paths(paths)?).status()?))
+}
 fn main() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
     let path = cli.config.clone().unwrap_or_else(|| {
@@ -401,6 +472,7 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Service { action } => service(action)?,
         Cmd::Setup {
             wrangler_config,
             pulumi_dir,
@@ -450,6 +522,9 @@ fn main() -> Result<std::process::ExitCode> {
                     name,
                     key_env,
                     snapshot,
+                    platform,
+                    accept_windows_license,
+                    accept_24h_minimum,
                     daily_limit,
                     file,
                 } => runner::add(
@@ -459,6 +534,11 @@ fn main() -> Result<std::process::ExitCode> {
                     key_env.as_deref(),
                     snapshot.as_deref(),
                     *daily_limit,
+                    (
+                        platform.as_deref(),
+                        *accept_windows_license,
+                        *accept_24h_minimum,
+                    ),
                 )?,
             };
             0
@@ -485,6 +565,13 @@ fn main() -> Result<std::process::ExitCode> {
             0
         }
         Cmd::Runner {
+            action: Some(a), ..
+        } => service(match a {
+            RunnerAction::Install => "install",
+            RunnerAction::Remove => "remove",
+        })?,
+        Cmd::Runner {
+            action: None,
             config,
             check,
             drain,
@@ -537,9 +624,19 @@ fn main() -> Result<std::process::ExitCode> {
             println!("{}", serde_json::to_string_pretty(&pool)?);
             0
         }
-        Cmd::Doctor | Cmd::Status => {
+        Cmd::Doctor { runner: Some(file) } => {
+            runner::run(file, None, true, false)?;
+            runner::inventory(file, &c)?;
+            runner::report(file, false)?;
+            0
+        }
+        Cmd::Status { runner: Some(file) } => {
+            runner::report(file, false)?;
+            0
+        }
+        Cmd::Doctor { runner: None } | Cmd::Status { runner: None } => {
             ensure!(!pool.accounts.is_empty(), "no accounts configured");
-            if matches!(cli.command, Cmd::Doctor) {
+            if matches!(cli.command, Cmd::Doctor { .. }) {
                 ensure!(
                     Command::new("instabox")
                         .arg("--version")

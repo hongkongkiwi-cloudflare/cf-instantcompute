@@ -299,9 +299,16 @@ kill -0 "$pid""#;
         }
         let jobs: Jobs = self.state.storage().get("jobs").await?.unwrap_or_default();
         let spend: Option<Value> = self.state.storage().get("fleet_spend").await?;
+        let limit = self
+            .env
+            .var("FLEET_BUDGET")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s.to_string()).ok())
+            .and_then(|v| v["daily_cents"].as_u64());
+        let paused = self.paused().await?;
         let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
-            &json!({"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
@@ -316,13 +323,14 @@ kill -0 "$pid""#;
             return Response::error("bad agent", 400);
         };
         if msg["op"] == "demand" {
-            let waiting = jobs.values().any(|j| {
-                j["phase"] == "waiting"
-                    && grant.permits(&msg, Some(j))
-                    && j["fallback"] == true
-                    && j["label"] == msg["label"]
-                    && j["expires"].as_u64().unwrap_or_default() > now()
-            });
+            let waiting = !self.paused().await?
+                && jobs.values().any(|j| {
+                    j["phase"] == "waiting"
+                        && grant.permits(&msg, Some(j))
+                        && j["fallback"] == true
+                        && j["label"] == msg["label"]
+                        && j["expires"].as_u64().unwrap_or_default() > now()
+                });
             return Response::from_json(&json!({"waiting":waiting}));
         }
         if msg["op"] == "claim" {

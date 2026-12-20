@@ -113,3 +113,31 @@ ic reconcile invoice.local.json --file runner.local.json --strict
 ```
 
 The command reads local reservation events and compares each total to the imported charge. Positive `delta_cents` means actual charges exceeded estimates. Null means a bill, log or price is missing. Strict mode also fails for legacy events without provider identity. Only currently configured hosts and retained logs are included. Preserve historical configs and their journals together when retiring pools. Avoid changing an account's provider mid-period. Include a zero charge explicitly for free accounts. This report never changes admission counters. It does not fetch invoices, account for currency conversion or infer taxes, credits and storage costs.
+
+## Operate from one binary
+
+On macOS or Linux, `ic service wizard` prompts for the source, account limit and optional private repository. It writes a new configuration under `~/.config/instantcompute`. Supply credentials separately in a private, owner-only `runner.env` in that directory. The Unix service sources this file as shell code. Allow only the service owner to edit it. On Windows, use `ic init` and `ic provider add` in that directory, and configure the scheduled task owner's environment.
+
+```sh
+cd "$HOME/.config/instantcompute"
+ic doctor --runner runner.local.json
+ic runner install
+ic status --runner runner.local.json
+ic report runner.local.json --prometheus
+```
+
+Doctor validates configuration and compares the inventory with local journals. Status reads the journals offline. An untracked guest could belong to another agent. Check the provider, job ID and owner before deletion. The agent recovers its own interrupted creates and expired guests using persistent journals. Preserve these on restart. The retry delay after a host error doubles from 60 seconds up to 15 minutes and resets on a successful launch. Cleanup remains eligible during cooldown.
+
+Unix standalone binary upgrades use `ic service upgrade` and require an authenticated GitHub CLI. This replaces the invoking binary after checksum and provenance verification. For a copied service executable, pause new work, wait until active and pending counts are zero and warm guests have drained, run `ic runner remove`, then reinstall with the updated binary. Use the package manager for package-managed installations. Windows operators can download the executable directly. Release assets include an SPDX inventory of the source tree.
+
+```sh
+gh attestation verify ic-windows-x64.exe --repo hongkongkiwi-cloudflare/cf-instantcompute
+```
+
+Load the [alert rules](../packaging/monitoring/alerts.yml) in Prometheus and configure an Alertmanager receiver. Account starts and fleet spending appear on each host using the same ledger. Avoid summing duplicate series. Invoice reconciliation measures actual charges separately.
+
+## Pause and recover a coordinator
+
+Sign in at `/dashboard` over HTTPS with the administrator token. Pause new admissions before maintenance. Existing jobs, pending creates and cleanup continue. The control applies to Worker routing and runner admission. Separate standalone agents and other API clients operate independently. The dashboard shows recent job states and up to 30 previous UTC days of estimated reservations with activity. Job console output stays with the CI service.
+
+Keep the deployment bundle, private configuration, provider settings, encrypted credentials and agent journals backed up separately. To recover an existing deployment, restore the previous reviewed bundle while preserving the Durable Object namespace, binding and name. Confirm the ledger, account inventory and active jobs before resuming. Never restore a stale claim or reset a daily budget while a guest may still be running. An admin JSON report is for reconciliation only and cannot recreate a lost namespace.

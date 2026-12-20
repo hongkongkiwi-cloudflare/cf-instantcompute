@@ -79,3 +79,19 @@ ic ci azure --organization example --pool IC-Linux
 The controller registers a random agent name, starts the [agent in one-job mode](https://learn.microsoft.com/en-us/azure/devops/pipelines/agents/docker) and verifies the name and numeric ID before [removing the registration](https://learn.microsoft.com/en-us/rest/api/azure/devops/distributedtask/agents/delete?view=azure-devops-rest-7.1). Inspect the pool after interrupted registration, controller loss or API failures. Stale Azure registrations may require manual removal. Never reuse a pool with untrusted tenants.
 
 Use a trusted, digest-pinned image. The native clients receive credentials through standard input during setup. Guest processes can access their own agent state. Limit outbound access and exclude public forks. Guest lifetime is capped at one hour including queue time and setup. On an abrupt controller exit, a subsequent invocation rechecks the local slot marker and removes only the matching labelled guest. The guest timer remains the fallback. Neither native mode has been verified against a live tenant.
+
+## Buildkite and Jenkins
+
+These experimental launchers need a reviewed Linux guest image with the relevant client preinstalled. Use one dedicated queue or node per trust boundary. The guest can read the credential, so run only trusted jobs. Use short-lived credentials or rotate them after each job. Neither integration creates a CI tenant or an inbound listener.
+
+```sh
+# Set IC_BUILDKITE_TOKEN through your secret manager
+ic ci --file ci.local.json buildkite --queue trusted
+
+# Set IC_JENKINS_SECRET to the secret for this specific inbound node
+ic ci --file ci.local.json jenkins --url https://jenkins.example.org --node ephemeral-1
+```
+
+Buildkite needs Git and [buildkite-agent](https://buildkite.com/docs/agent/cli/reference/start) on PATH and a writable temporary directory. It disconnects after one job or 120 idle seconds. Jenkins needs Java and a reviewed controller-compatible agent at /opt/jenkins/agent.jar. Configure a dedicated one-executor inbound node with WebSocket access and controller-side single-use retention. The launcher runs until the controller disconnects or the guest expires. It cannot enforce single-use retention itself. Use a separate node name and secret per concurrent agent.
+
+For pipeline steps on existing trusted executors, see [Buildkite](../examples/buildkite.yml) and [Jenkins](../examples/Jenkinsfile). Both use the committed checkout and a separately configured local guest pool.

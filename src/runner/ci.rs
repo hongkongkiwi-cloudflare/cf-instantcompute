@@ -11,6 +11,18 @@ pub enum Task {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Run one trusted Buildkite job in a dedicated queue
+    Buildkite {
+        #[arg(long)]
+        queue: String,
+    },
+    /// Connect a preconfigured single-use Jenkins inbound node
+    Jenkins {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        node: String,
+    },
     /// Poll GitLab for one trusted job using IC_GITLAB_TOKEN
     Gitlab {
         #[arg(long, default_value = "https://gitlab.com")]
@@ -30,6 +42,8 @@ impl Task {
     fn probe(&self) -> &'static str {
         match self {
             Self::Run { .. } => "command -v tar",
+            Self::Buildkite { .. } => "command -v buildkite-agent && command -v git",
+            Self::Jenkins { .. } => "command -v java && test -r /opt/jenkins/agent.jar",
             Self::Gitlab { .. } => "command -v gitlab-runner && command -v bash",
             Self::Azure { .. } => {
                 "test -x /opt/azp/config.sh && test -x /opt/azp/run.sh && command -v jq"
@@ -39,7 +53,12 @@ impl Task {
     fn credential(&self) -> Result<String> {
         let key = match self {
             Self::Run { .. } => return Ok(String::new()),
-            Self::Gitlab { url, .. } => {
+            Self::Buildkite { queue } => {
+                ensure!(safe_id(queue), "invalid Buildkite queue");
+                "IC_BUILDKITE_TOKEN"
+            }
+            Self::Jenkins { node, .. } if !safe_id(node) => anyhow::bail!("invalid Jenkins node"),
+            Self::Jenkins { url, .. } | Self::Gitlab { url, .. } => {
                 let u = reqwest::Url::parse(url)?;
                 ensure!(
                     u.scheme() == "https"
@@ -48,9 +67,13 @@ impl Task {
                         && u.password().is_none()
                         && u.query().is_none()
                         && u.fragment().is_none(),
-                    "expected HTTPS GitLab URL"
+                    "expected HTTPS server URL"
                 );
-                "IC_GITLAB_TOKEN"
+                if matches!(self, Self::Jenkins { .. }) {
+                    "IC_JENKINS_SECRET"
+                } else {
+                    "IC_GITLAB_TOKEN"
+                }
             }
             Self::Azure { organization, pool } => {
                 ensure!(
@@ -84,6 +107,18 @@ impl Guest<'_> {
         cmd.arg(&self.name);
         cmd
     }
+    fn pipe_token(&self, token: &str, script: &str, args: &[&str]) -> Result<i32> {
+        let mut child = self
+            .exec(true)
+            .args(["sh", "-ec", script, "ic"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let written = child.stdin.take().unwrap().write_all(token.as_bytes());
+        let status = child.wait()?;
+        written?;
+        Ok(exit(status))
+    }
     fn execute(&self, task: &Task, token: &str, client: &Client) -> Result<i32> {
         match task {
             Task::Run { checkout, command } => {
@@ -91,7 +126,7 @@ impl Guest<'_> {
                     let mut archive = Command::new("git")
                         .args(["archive", "--format=tar", "HEAD"])
                         .env_remove("IC_GITLAB_TOKEN")
-                        .env_remove("IC_AZURE_PAT")
+                        .env_remove("IC_AZURE_PAT").env_remove("IC_BUILDKITE_TOKEN").env_remove("IC_JENKINS_SECRET")
                         .stdout(Stdio::piped())
                         .spawn()?;
                     let extracted = self
@@ -114,6 +149,14 @@ impl Guest<'_> {
                 }
                 Ok(exit(cmd.args(command).stdin(Stdio::null()).status()?))
             }
+            Task::Buildkite{queue} => self.pipe_token(token,r#"cd /tmp
+BUILDKITE_AGENT_TOKEN=$(cat); export BUILDKITE_AGENT_TOKEN
+exec buildkite-agent start --name "$1" --tags "queue=$2" --build-path /tmp/builds --disconnect-after-job --disconnect-after-idle-timeout 120"#,&[&self.name,queue]),
+            Task::Jenkins{url,node} => self.pipe_token(token,r#"cd /tmp
+umask 077
+secret=$(mktemp)
+cat > "$secret"
+exec java -jar /opt/jenkins/agent.jar -url "$1" -secret "@$secret" -name "$2" -webSocket -noReconnect -workDir /tmp/jenkins"#,&[url,node]),
             Task::Gitlab { url, wait } => {
                 let mut cmd = self.exec(true);
                 cmd.args(["sh","-ec",r#"cd /tmp; CI_SERVER_TOKEN=$(cat); export CI_SERVER_TOKEN; exec gitlab-runner run-single --url "$1" --executor shell --shell bash --max-builds 1 --wait-timeout "$2""#,"ic",url,&wait.to_string()]);
@@ -306,4 +349,36 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
         return result;
     }
     anyhow::bail!("no available local slot with matching label, image and budget")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuses_invalid_agent_destinations() {
+        for t in [
+            Task::Buildkite {
+                queue: "foo,queue=other".into(),
+            },
+            Task::Jenkins {
+                url: "http://localhost".into(),
+                node: "one".into(),
+            },
+            Task::Jenkins {
+                url: "https://example.org".into(),
+                node: "../node".into(),
+            },
+        ] {
+            assert!(
+                t.credential()
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("invalid")
+                    || t.credential()
+                        .unwrap_err()
+                        .to_string()
+                        .starts_with("expected HTTPS")
+            );
+        }
+    }
 }

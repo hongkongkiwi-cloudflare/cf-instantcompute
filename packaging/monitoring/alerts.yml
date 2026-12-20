@@ -14,3 +14,17 @@ groups:
           severity: warning
         annotations:
           summary: "No InstantCompute hosts are reporting"
+      - alert: InstantComputeQuotaExhausted
+        expr: instantcompute_starts_remaining == 0
+        for: 2m
+        labels: {severity: warning}
+      - alert: InstantComputeSpendingBlocked
+        expr: instantcompute_spending_blocked == 1
+        labels: {severity: warning}
+      - alert: InstantComputeUnresolvedCreate
+        expr: instantcompute_pending_create == 1
+        for: 5m
+        labels: {severity: critical}
+      - alert: InstantComputeProviderBackoff
+        expr: instantcompute_backoff_seconds > 120
+        labels: {severity: warning}

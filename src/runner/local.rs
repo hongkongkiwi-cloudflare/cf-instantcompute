@@ -14,6 +14,8 @@ pub(super) fn command(engine: &str) -> Command {
     });
     cmd.env_remove("IC_GITLAB_TOKEN")
         .env_remove("IC_AZURE_PAT")
+        .env_remove("IC_BUILDKITE_TOKEN")
+        .env_remove("IC_JENKINS_SECRET")
         .env_remove("IC_FLEET_TOKEN")
         .env_remove("IC_GITHUB_TOKEN")
         .env_remove("IC_ADMIN_TOKEN");

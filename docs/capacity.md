@@ -129,3 +129,20 @@ A Worker accepts either one legacy bearer as `FLEET_TOKEN` or a JSON object mapp
 Each row grants one exact combination. The native agent identifier uses `AGENT-ACCOUNT-POOL-HOSTINDEX-SLOTINDEX`, with both indexes starting at zero. The optional bridge sends its configured agent name verbatim. Include every authorized slot. Demand and claim filter by repository. Registration, status and deletion also check the original assignment. No wildcards are supported. Keep the GitHub App repository allowlist and runner groups restricted separately.
 
 Drain existing work before changing grants. Deploy compatible Worker code first, then replace the secret. Verify an authorized demand request and a forbidden account before enabling new jobs. Keep an independent rollback credential in private storage.
+
+### Zero paid runner starts
+
+Set `FLEET_BUDGET` to a JSON string like the following to permit only explicitly free runner labels. Only grant those labels to known local agents. Never include a label eligible for paid placement. A label listed both as free and priced is rejected.
+
+```json
+{"daily_cents":0,"free_labels":["instantcompute-shared-linux-arm64"],"labels":{}}
+```
+
+### Enrol a dedicated desktop pool
+
+Each example assumes a fresh configuration and explicitly accepts provider charges. Only use a flag after approving those terms. Existing mixed configurations can add the pool entries above directly.
+
+```sh
+ic provider add instabox --key-env IB_WINDOWS --platform windows-x64 --accept-windows-license
+ic provider add instabox --key-env IB_MAC --platform macos-arm64 --accept-24h-minimum
+```

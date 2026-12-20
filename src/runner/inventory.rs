@@ -187,7 +187,7 @@ pub fn inventory(path: &Path, client: &Client) -> Result<()> {
                 ok &= missing == 0 && pending == 0;
                 println!(
                     "{}",
-                    json!({"account":a.name,"provider":a.provider,"visible":ids.len(),"tracked":tracked.len(),"not_visible":missing,"pending":pending,"scope":if a.key_env.is_some(){"provider_listing"}else{"labelled_guests"}})
+                    json!({"account":a.name,"provider":a.provider,"visible":ids.len(),"tracked":tracked.len(),"untracked_visible":ids.difference(&tracked).count(),"not_visible":missing,"pending":pending,"scope":if a.key_env.is_some(){"provider_listing"}else{"labelled_guests"}})
                 );
             }
             Err(_) => {

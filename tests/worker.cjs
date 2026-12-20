@@ -46,7 +46,7 @@ const mf = new Miniflare({
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
     ADMIN_TOKEN: "x".repeat(32),
-    FLEET_BUDGET: JSON.stringify({daily_cents:50,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
+    FLEET_BUDGET: JSON.stringify({daily_cents:60,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
     FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
     GH_APP_ID: "123",
@@ -178,7 +178,8 @@ async function main() {
     assert.deepEqual(await claim(label),{id:"ic-"+(200+i)});
     assert.equal((await demand()).waiting,false);
   }
-  const retry=async(op,agent)=>(await api("fleet","y".repeat(32),{op,agent,account:"retry",id:"ic-200",label:"instantcompute-macos-arm64"})).json();
+  const retry=async(op,agent)=>(await api("fleet","y".repeat(32),{op,agent,account:agent==="slot0"?"test":"retry",id:"ic-200",label:"instantcompute-macos-arm64"})).json();
+  assert.equal((await api("fleet","y".repeat(32),{op:"deleted",agent:"slot0",account:"wrong",id:"ic-200",label:"instantcompute-macos-arm64"})).status,403);
   await retry("deleted","slot0");
   assert.deepEqual(await retry("claim","replacement"),{id:"ic-200"});
   await retry("deleted","replacement");
@@ -186,6 +187,11 @@ async function main() {
   assert.equal(await webhook("queued",7,true,301,"instantcompute-shared-linux-x64"),"accepted");
   const exhausted=await api("fleet","y".repeat(32),{op:"claim",agent:"new",account:"other",label:"instantcompute-shared-linux-x64"});
   assert.equal(await exhausted.json(),null);
+  const control=action=>mf.dispatchFetch('https://ic/admin',{method:'POST',headers:{Authorization:'Bearer '+'x'.repeat(32),'X-IC-Action':action}});
+  assert.equal((await control("invalid")).status,400);
+  assert.equal((await (await control("pause")).json()).paused,true);
+  assert.equal(await (await preview(oidc("https://ic"))).json(),null);
+  assert.equal((await (await control("resume")).json()).paused,false);
   const report=await (await api("admin","x".repeat(32))).json();
   assert.equal(report.jobs.find(x=>x.id==="ic-124").phase,"done");
   assert(!JSON.stringify(report).includes("mock-config"));

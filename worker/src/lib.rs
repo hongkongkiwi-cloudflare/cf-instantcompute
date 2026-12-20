@@ -145,6 +145,9 @@ impl Scheduler {
         Ok(leases)
     }
     async fn choose(&self, pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
+        if self.paused().await? {
+            return Ok(None);
+        }
         let usage = futures::future::join_all(pool.accounts.iter().map(|a| async move {
             let v = api(&self.env, a, "usage", Method::Get, None, None)
                 .await
@@ -185,6 +188,17 @@ impl DurableObject for Scheduler {
             return self.github(req.json().await?).await;
         }
         if req.path() == "/admin" {
+            let action = req.headers().get("X-IC-Action")?.unwrap_or_default();
+            match action.as_str() {
+                "pause" | "resume" => {
+                    self.state
+                        .storage()
+                        .put("paused", action == "pause")
+                        .await?
+                }
+                "" => {}
+                _ => return Response::error("invalid action", 400),
+            }
             return self.report(&pool).await;
         }
         if req.path() == "/fleet" {

@@ -163,3 +163,39 @@ fn ci_refuses_invalid_native_credentials_before_launch() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn vm_enrollment_requires_matching_cost_acceptance() {
+    for (platform, flag) in [
+        ("macos-arm64", "--accept-24h-minimum"),
+        ("windows-x64", "--accept-windows-license"),
+    ] {
+        let dir = std::env::temp_dir().join(format!("ic-{}-{platform}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let f = dir.join("runner.local.json");
+        assert!(ic().arg("init").arg(&f).status().unwrap().success());
+        let add = || {
+            let mut c = ic();
+            c.args([
+                "provider",
+                "add",
+                "instabox",
+                "--key-env",
+                "TEST_KEY",
+                "--platform",
+                platform,
+                "--file",
+            ])
+            .arg(&f);
+            c
+        };
+        assert!(!add().output().unwrap().status.success());
+        assert!(add().arg(flag).status().unwrap().success());
+        let result = ic().args(["status", "--runner"]).arg(&f).output().unwrap();
+        assert!(result.status.success());
+        let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(row["label"], format!("instantcompute-{platform}"));
+        assert_eq!(row["starts_remaining"], 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

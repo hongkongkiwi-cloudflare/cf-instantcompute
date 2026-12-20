@@ -35,7 +35,17 @@ impl Grant {
 }
 fn debit(policy: &Value, ledger: &Value, label: &str, day: u64) -> Option<Value> {
     let limit = policy["daily_cents"].as_u64()?;
-    let cost = policy["labels"][label].as_u64().filter(|n| *n > 0)?;
+    let cost = if policy["free_labels"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|v| v == label))
+    {
+        if !policy["labels"][label].is_null() {
+            return None;
+        }
+        0
+    } else {
+        policy["labels"][label].as_u64().filter(|n| *n > 0)?
+    };
     let used = if ledger.is_null() || ledger["day"].as_u64()? < day {
         0
     } else if ledger["day"] == day {
@@ -44,10 +54,33 @@ fn debit(policy: &Value, ledger: &Value, label: &str, day: u64) -> Option<Value>
         return None;
     };
     let next = used.checked_add(cost)?;
-    (next <= limit).then(|| json!({"day":day,"used":next}))
+    if next > limit {
+        return None;
+    }
+    let mut history = ledger["history"].as_array().cloned().unwrap_or_default();
+    if let Some(previous) = ledger["day"].as_u64().filter(|&d| d < day) {
+        history.push(json!({"day":previous,"used":ledger["used"].as_u64()?}));
+    }
+    history.retain(|v| {
+        v["day"]
+            .as_u64()
+            .is_some_and(|d| d >= day.saturating_sub(30))
+    });
+    Some(json!({"day":day,"used":next,"history":history}))
 }
 impl Scheduler {
+    pub(super) async fn paused(&self) -> Result<bool> {
+        Ok(self
+            .state
+            .storage()
+            .get::<bool>("paused")
+            .await?
+            .unwrap_or(false))
+    }
     pub(super) async fn charge(&self, label: &str, preview: bool) -> Result<bool> {
+        if self.paused().await? {
+            return Ok(false);
+        }
         let Ok(raw) = self.env.var("FLEET_BUDGET") else {
             return Ok(true);
         };
@@ -84,6 +117,18 @@ mod tests {
         assert!(Grant::authenticate(&secret, &format!("Bearer {secret}")).is_none());
         assert!(Grant::authenticate(&key, &header).is_some());
         assert!(Grant::authenticate("{", &header).is_none());
+    }
+    #[test]
+    fn explicit_free_only() {
+        let mut p = json!({"daily_cents":0,"free_labels":["local"],"labels":{"vm":1}});
+        let v = debit(&p, &Value::Null, "local", 1).unwrap();
+        assert!(debit(&p, &v, "vm", 1).is_none());
+        assert!(debit(&p, &v, "unknown", 1).is_none());
+        let v = debit(&p, &v, "local", 2).unwrap();
+        assert_eq!(v["history"], json!([{"day":1,"used":0}]));
+        assert_eq!(debit(&p, &v, "local", 40).unwrap()["history"], json!([]));
+        p["labels"]["local"] = json!(2);
+        assert!(debit(&p, &v, "local", 2).is_none());
     }
     #[test]
     fn common_ledger_caps_and_rolls_over() {

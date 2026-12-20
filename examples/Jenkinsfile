@@ -1,0 +1,10 @@
+pipeline {
+  agent { label 'trusted-instantcompute' }
+  stages {
+    stage('Test') {
+      steps {
+        sh 'ic ci --file "$HOME/.config/instantcompute/ci.local.json" run --checkout -- cargo test --workspace --locked'
+      }
+    }
+  }
+}

@@ -7,8 +7,13 @@ struct Stats {
     errors: u64,
     unavailable: u64,
     boot_seconds: u64,
+    #[serde(default)]
+    consecutive_errors: u32,
     retry_at: u64,
     updated: u64,
+}
+fn backoff(errors: u32) -> u64 {
+    (60 << errors.saturating_sub(1).min(4)).min(900)
 }
 fn rank<'a>(host: &'a Host, s: &State, stats: &Stats) -> (bool, u64, u64, &'a str) {
     (
@@ -27,6 +32,7 @@ impl Controller<'_> {
             "started" => {
                 stats.started += 1;
                 stats.boot_seconds += duration;
+                stats.consecutive_errors = 0;
                 stats.retry_at = 0
             }
             "reserved" => {
@@ -37,7 +43,8 @@ impl Controller<'_> {
             }
             "error" => {
                 stats.errors += 1;
-                stats.retry_at = now() + 60
+                stats.consecutive_errors = stats.consecutive_errors.saturating_add(1);
+                stats.retry_at = now() + backoff(stats.consecutive_errors)
             }
             _ => {
                 stats.unavailable += 1;
@@ -102,6 +109,16 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         let p = path.with_extension(format!("{}.runner-state.json", h.name));
         let stats: Stats = read(&p.with_extension("stats"))?;
         let state: State = read(&p)?;
+        let b: Budget = read(&path.with_extension(format!("{}.runner-budget.json", h.account)))?;
+        let day = now() / 86400;
+        let used = if b.day == day { b.used } else { 0 };
+        let remaining = h.daily_limit.saturating_sub(used);
+        let retry = stats.retry_at.saturating_sub(now());
+        let totals: BTreeMap<u64, u64> = read(&path.with_extension("runner-spend.json"))?;
+        let spent = totals.get(&day).copied().unwrap_or(0);
+        let blocked = cfg
+            .daily_budget_cents
+            .is_some_and(|n| h.start_cost_cents.unwrap_or(0) > n.saturating_sub(spent));
         if prom {
             for (metric, value) in [
                 ("reservations_total", stats.reservations),
@@ -110,13 +127,18 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
                 ("estimated_cents_total", stats.estimated_cents),
                 ("boot_seconds_total", stats.boot_seconds),
                 ("jobs", state.jobs.len() as u64),
+                ("starts_remaining", remaining.into()),
+                ("backoff_seconds", retry),
+                ("pending_create", state.pending.into()),
+                ("spending_blocked", blocked.into()),
+                ("daily_spend_cents", spent),
             ] {
                 println!("instantcompute_{metric}{{host=\"{}\"}} {value}", h.name)
             }
         } else {
             println!(
                 "{}",
-                json!({"host":h.name,"provider":h.provider,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats})
+                json!({"host":h.name,"provider":h.provider,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }
@@ -160,10 +182,15 @@ pub fn add(
     key: Option<&str>,
     snapshot: Option<&str>,
     limit: u32,
+    (platform, windows, mac): (Option<&str>, bool, bool),
 ) -> Result<()> {
     let _guard = lock(path)?;
     let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
     let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"daily_limit":limit,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
+    if let Some(platform) = platform {
+        ensure!(provider == "instabox", "guest platform requires InstaBox");
+        account["pools"][0] = json!({"name":"default","label":format!("instantcompute-{platform}"),"accept_windows_license":windows,"accept_24h_minimum":mac});
+    }
     if matches!(provider, "auto" | "apple" | "docker" | "podman") {
         let (engine, id, suffix) = local::choose(provider, snapshot.unwrap_or(local::TAG))?;
         println!("Selected {engine} ({suffix})");
@@ -239,6 +266,13 @@ pub fn simulate(path: &Path, label: &str, jobs: u32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capped_backoff() {
+        assert_eq!(
+            [1, 2, 3, 4, 5, u32::MAX].map(backoff),
+            [60, 120, 240, 480, 900, 900]
+        );
+    }
     #[test]
     fn reuse_then_price_then_latency() {
         let config: Config =

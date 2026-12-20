@@ -1,0 +1,5 @@
+steps:
+  - label: Rust tests in a disposable guest
+    agents:
+      queue: trusted
+    command: 'ic ci --file "$$HOME/.config/instantcompute/ci.local.json" run --checkout -- cargo test --workspace --locked'
