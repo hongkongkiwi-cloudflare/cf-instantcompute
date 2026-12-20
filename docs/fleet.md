@@ -14,7 +14,7 @@ docker build -t ic-pilot:2.339.1 - <bridge/Dockerfile
 bridge/docker-smoke
 ```
 
-3. Generate a dedicated random fleet credential of at least 32 bytes, supply it as the Worker secret `FLEET_TOKEN` and export it as `IC_FLEET_TOKEN` on the poller. Set `IC_COORDINATOR` to the Worker origin. Treat every holder of the fleet token as an operator who can receive runner registrations.
+3. Generate a dedicated random fleet credential of at least 32 bytes, supply it as the Worker secret `FLEET_TOKEN` and export it as `IC_FLEET_TOKEN` on the poller. Set `IC_COORDINATOR` to the Worker origin. Prefer [scoped agent grants](capacity.md#restrict-an-agent-to-a-repository-and-pool). Treat every holder of the fleet token as an operator who can receive runner registrations.
 4. Use a dedicated profile directory per account. The example below creates a fresh Docker profile in a new directory. Use `instantcompute-arm64` on ARM64 Linux and `instantcompute-medium` on x64 Linux.
 
 ```sh

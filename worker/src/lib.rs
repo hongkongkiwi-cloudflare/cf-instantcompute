@@ -7,6 +7,7 @@ use std::time::Duration;
 use worker::*;
 mod auth;
 mod github;
+mod policy;
 mod runners;
 
 fn now() -> u64 {
@@ -61,10 +62,13 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
                 "ADMIN_TOKEN"
             };
             let header = req.headers().get("Authorization")?.unwrap_or_default();
-            if !env
-                .secret(key)
-                .is_ok_and(|s| s.to_string().len() >= 32 && header == format!("Bearer {s}"))
-            {
+            if !env.secret(key).is_ok_and(|s| {
+                if key == "FLEET_TOKEN" {
+                    policy::Grant::authenticate(&s.to_string(), &header).is_some()
+                } else {
+                    s.to_string().len() >= 32 && header == format!("Bearer {s}")
+                }
+            }) {
                 return Response::error("unauthorized", 401);
             }
         }
@@ -184,7 +188,13 @@ impl DurableObject for Scheduler {
             return self.report(&pool).await;
         }
         if req.path() == "/fleet" {
-            return self.fleet(req.json().await?).await;
+            let header = req.headers().get("Authorization")?.unwrap_or_default();
+            let Some(grant) =
+                policy::Grant::authenticate(&self.env.secret("FLEET_TOKEN")?.to_string(), &header)
+            else {
+                return Response::error("unauthorized", 401);
+            };
+            return self.fleet(req.json().await?, &grant).await;
         }
         let f = match req.json::<Filter>().await {
             Ok(f) => f,

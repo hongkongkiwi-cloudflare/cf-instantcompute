@@ -66,17 +66,11 @@ impl Sandbox {
             Self::Boat => ("/sandboxes", "label", "labels", "id"),
             Self::E2b => ("/v2/sandboxes", "metadata", "metadata", "sandboxID"),
         };
-        let data: Value = self
+        let req = self
             .api(c, Method::GET, route)?
-            .query(&[(filter, format!("ic_owner={owner}"))])
-            .send()?
-            .error_for_status()?
-            .json()?;
-        let rows = data
-            .get("sandboxes")
-            .unwrap_or(&data)
-            .as_array()
-            .context("invalid inventory")?;
+            .query(&[(filter, format!("ic_owner={owner}"))]);
+        let data = inventory::pages(req, &c.host.provider, "sandboxes")?;
+        let rows = data.as_array().context("invalid inventory")?;
         let mut found = rows
             .iter()
             .filter(|m| m[tags]["ic_owner"] == owner && m[tags]["ic_job"] == name);

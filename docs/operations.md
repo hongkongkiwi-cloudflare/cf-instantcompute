@@ -96,7 +96,7 @@ Set the parent account's `snapshot` to its snapshot ID. The agent sends the requ
 
 ## Inventory and invoice reconciliation
 
-Run `ic inventory runner.local.json` to compare native pool journals against visible guests. Local engines count matching InstantCompute labels and names. Remote adapters query one inventory page per account. The report includes no guest IDs or credentials. A nonzero exit means a request failed, a recorded machine was absent from the visible page, or a creation is pending. Inspect the provider before acting. Pagination and concurrent changes can affect the result. The command never deletes resources.
+Run `ic inventory runner.local.json` to compare native pool journals against visible guests. Local engines count matching InstantCompute labels and names. Remote adapters follow provider cursors and E2B continuation headers. Inventory and ownership recovery stop on repeated cursors, conflicting pagination hints, more than 100 pages or more than 50,000 rows. The report includes no guest IDs or credentials. A nonzero exit means a request failed, a recorded machine was absent from the visible listing, or a creation is pending. Inspect the provider before acting. Pagination and concurrent changes can affect the result. The command never deletes resources.
 
 For invoice reconciliation, normalize the provider's charge export to one total in USD cents per configured account over a common interval. Use UTC Unix seconds, inclusive start and exclusive end. For example, an invoice for a configured account named `builds` could look like this.
 

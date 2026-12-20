@@ -84,12 +84,10 @@ impl Controller<'_> {
         Ok(())
     }
     pub(super) fn dt_find(&self, owner: &str) -> Result<Value> {
-        Ok(self
+        let req = self
             .daytona(Method::GET, "")?
-            .query(&[("labels", json!({"ic_owner":owner}).to_string())])
-            .send()?
-            .error_for_status()?
-            .json()?)
+            .query(&[("labels", json!({"ic_owner":owner}).to_string())]);
+        inventory::pages(req, "daytona", "items")
     }
 }
 #[test]

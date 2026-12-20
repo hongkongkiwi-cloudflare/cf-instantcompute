@@ -76,19 +76,17 @@ impl Controller<'_> {
         }
         if self.host.provider == "daytona" {
             let v = self.dt_find(owner)?;
-            return owned(v.get("items").unwrap_or(&v), "labels", id, owner);
+            return owned(&v, "labels", id, owner);
         }
-        let v: Value = self
+        let req = self
             .api(reqwest::Method::GET, "machines")?
-            .query(&[("metadata", format!("ic_owner:{owner}"))])
-            .send()?
-            .error_for_status()?
-            .json()?;
-        ensure!(
-            v["nextCursor"].as_str().unwrap_or("").is_empty(),
-            "ambiguous inventory"
-        );
-        owned(&v["machines"], "metadata", id, owner)
+            .query(&[("metadata", format!("ic_owner:{owner}"))]);
+        owned(
+            &inventory::pages(req, "instabox", "machines")?,
+            "metadata",
+            id,
+            owner,
+        )
     }
     pub(super) fn create(&self, id: &str, owner: &str) -> Result<(String, String)> {
         if let Some(api) = self.sandbox() {

@@ -128,7 +128,13 @@ impl Scheduler {
             pending = true;
             if !ic_core::managed_label(j["label"].as_str().unwrap_or_default())
                 && j["label"] != "instantcompute-arm64"
+                && self
+                    .charge(j["label"].as_str().unwrap_or_default(), true)
+                    .await?
                 && let Some(choice) = self.choose(pool, &Filter::default(), false).await?
+                && self
+                    .charge(j["label"].as_str().unwrap_or_default(), false)
+                    .await?
             {
                 j["phase"] = json!("creating");
                 j["account"] = json!(choice.account);
@@ -292,14 +298,18 @@ kill -0 "$pid""#;
             accounts.push(json!({"name":a.name,"capacity":cap,"reserve":a.reserve}));
         }
         let jobs: Jobs = self.state.storage().get("jobs").await?.unwrap_or_default();
+        let spend: Option<Value> = self.state.storage().get("fleet_spend").await?;
         let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
-            &json!({"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
     }
-    pub(super) async fn fleet(&self, msg: Value) -> Result<Response> {
+    pub(super) async fn fleet(&self, msg: Value, grant: &policy::Grant) -> Result<Response> {
+        if !grant.permits(&msg, None) {
+            return Response::error("agent outside grant", 403);
+        }
         let store = self.state.storage();
         let mut jobs: Jobs = store.get("jobs").await?.unwrap_or_default();
         let Some(agent) = msg["agent"].as_str().filter(|s| valid_label(s)) else {
@@ -308,6 +318,7 @@ kill -0 "$pid""#;
         if msg["op"] == "demand" {
             let waiting = jobs.values().any(|j| {
                 j["phase"] == "waiting"
+                    && grant.permits(&msg, Some(j))
                     && j["fallback"] == true
                     && j["label"] == msg["label"]
                     && j["expires"].as_u64().unwrap_or_default() > now()
@@ -326,6 +337,7 @@ kill -0 "$pid""#;
             }
             let Some((id, j)) = jobs.iter_mut().find(|(_, j)| {
                 j["phase"] == "waiting"
+                    && grant.permits(&msg, Some(j))
                     && j["fallback"] == true
                     && j["label"] == msg["label"]
                     && j["expires"].as_u64().unwrap_or_default() > now()
@@ -333,28 +345,11 @@ kill -0 "$pid""#;
                 return Response::from_json(&Value::Null);
             };
             // Reserve before exposing the claim. Failed handoffs stay charged.
-            if let Ok(policy) = self.env.var("FLEET_BUDGET") {
-                let policy: Value = serde_json::from_str(&policy.to_string())?;
-                let label = j["label"].as_str().unwrap_or_default();
-                let (Some(limit), Some(cost)) = (
-                    policy["daily_cents"].as_u64(),
-                    policy["labels"][label].as_u64().filter(|v| *v > 0),
-                ) else {
-                    return Response::error("missing fleet budget policy", 403);
-                };
-                let day = now() / 86400;
-                let ledger: Value = store.get("fleet_spend").await?.unwrap_or(Value::Null);
-                let used = if ledger["day"] == day {
-                    ledger["used"].as_u64().unwrap_or(u64::MAX)
-                } else {
-                    0
-                };
-                if cost > limit.saturating_sub(used) {
-                    return Response::from_json(&Value::Null);
-                }
-                store
-                    .put("fleet_spend", json!({"day":day,"used":used+cost}))
-                    .await?;
+            if !self
+                .charge(j["label"].as_str().unwrap_or_default(), false)
+                .await?
+            {
+                return Response::from_json(&Value::Null);
             }
             let reply = json!({"id":id});
             j["phase"] = json!("claimed");
@@ -368,6 +363,12 @@ kill -0 "$pid""#;
         let Some(j) = jobs.get_mut(id).filter(|j| j["fleet"] == agent) else {
             return Response::from_json(&json!({"release":true}));
         };
+        if !grant.permits(&msg, Some(j))
+            || j["account"] != msg["account"]
+            || j["label"] != msg["label"]
+        {
+            return Response::error("job outside grant", 403);
+        }
         let mut reply = json!({"release":j["phase"]=="release" || j["phase"]=="done" || j["expires"].as_u64().unwrap_or_default()<=now()});
         match msg["op"].as_str() {
             Some("ready") if j["phase"] == "claimed" && reply["release"] == false => {

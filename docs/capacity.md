@@ -22,7 +22,7 @@ For multiple agents using one Worker, set the private Worker variable `FLEET_BUD
 {"daily_cents":500,"labels":{"instantcompute-shared-linux-x64":25,"instantcompute-linux-x64":60}}
 ```
 
-This second limit charges every fleet claim, including reuse. Missing or zero-priced labels are refused when the policy exists. It excludes the Worker's original direct provisioning labels, external API use and independent standalone agents. Neither ledger measures invoices. Use provider billing controls too.
+This second limit charges each fleet claim (including reuse) and each new direct Worker runner reservation against one UTC daily ledger. Before upgrading, add a positive price for every allowed label, including direct labels such as `cf-instantcompute`. Missing and zero-priced labels cannot start jobs under this policy. Failed starts stay charged. The authenticated admin report includes the last recorded `spend.day` (Unix day) and `spend.used` in cents. This limit excludes CLI routing, external API use and independent standalone agents. Neither ledger measures invoices. Use provider billing controls too.
 
 ## Other native providers
 
@@ -110,6 +110,22 @@ These pool entries explicitly accept additional provider charges. Add only those
 - A local container consumes one unit. A remote VM create attempt consumes one unit even if it fails. Additional jobs sharing that VM consume no extra starts. The agent also checks InstaBox minute, hour and day availability, daily reserve, zero quoted start price and `extraStarts=fail`. Usage is provider-reported. The local counter is shared only within this configuration. Run one controller per account and avoid simultaneous independent schedulers.
 - Registration is requested after guest preparation. The one-hour lease includes setup. Shared VMs stop accepting jobs after 3,500 seconds and have a two-hour provider deletion deadline. Configure shorter workflow timeouts. A stopped agent cannot perform prompt cleanup.
 - Stop the service, then run `ic runner runner.local.json --drain` before changing names, credentials, pools or slot counts. Restart after a crash with the same configuration and adjacent state files. Protect this directory. After a lost create response the agent searches provider inventory for the journal job name and random ownership marker. A unique match is cleaned up. Missing or ambiguous matches block that host for manual reconciliation. Losing the journal also loses the ownership proof. Check GitHub for queued jobs after a failed bootstrap. A job may need cancellation and rerun.
-- `--check` is offline validation. It cannot verify permissions, capacity or guest compatibility. The fleet token authorizes all labels for this Worker. Use separate coordinators for separate trust domains. Collect redacted runner diagnostics externally before relying on ephemeral guests in production.
+- `--check` is offline validation. It cannot verify permissions, capacity or guest compatibility. A legacy plaintext fleet token authorizes all labels. Prefer the scoped grants below. Use separate coordinators for separate trust domains. Collect redacted runner diagnostics externally before relying on ephemeral guests in production.
 
 See [GitHub's ephemeral runner guidance](https://docs.github.com/en/actions/reference/runners/self-hosted-runners). This integration uses workflow job webhooks and REST JIT registration. GitHub's Actions Runner Controller is an alternative for Kubernetes deployments.
+
+## Restrict an agent to a repository and pool
+
+A Worker accepts either one legacy bearer as `FLEET_TOKEN` or a JSON object mapping SHA-256 hex digests of high-entropy bearers to arrays of grants. Store the JSON as a Worker secret. Give each agent only its own original bearer via `IC_FLEET_TOKEN`. Never put the bearer in a tracked file or command argument. For a credential already in the environment, generate the digest with `printf %s "$IC_FLEET_TOKEN" | shasum -a 256`.
+
+```json
+{
+  "REPLACE_WITH_64_LOWERCASE_HEX_DIGITS": [
+    {"repo":"owner/private","account":"local","label":"instantcompute-shared-linux-arm64","agent":"builder-local-tests-0-0"}
+  ]
+}
+```
+
+Each row grants one exact combination. The native agent identifier uses `AGENT-ACCOUNT-POOL-HOSTINDEX-SLOTINDEX`, with both indexes starting at zero. The optional bridge sends its configured agent name verbatim. Include every authorized slot. Demand and claim filter by repository. Registration, status and deletion also check the original assignment. No wildcards are supported. Keep the GitHub App repository allowlist and runner groups restricted separately.
+
+Drain existing work before changing grants. Deploy compatible Worker code first, then replace the secret. Verify an authorized demand request and a forbidden account before enabling new jobs. Keep an independent rollback credential in private storage.
