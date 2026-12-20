@@ -37,7 +37,7 @@ impl Controller<'_> {
             .header("X-API-Key", key(&a)?))
     }
     pub(super) fn capacity(&self) -> Result<bool> {
-        if self.host.provider == "daytona" {
+        if self.sandbox().is_some() || self.host.provider == "daytona" {
             return Ok(!env::var(self.host.key_env.as_ref().unwrap())?.is_empty());
         }
         Ok(usage(&self.client, &self.account())?
@@ -51,6 +51,10 @@ impl Controller<'_> {
             body["vcpus"] = json!(cpus);
             body["memMiB"] = json!(cpus * 2048);
         }
+        if let (Some(cpu), Some(mem)) = (self.host.vcpus, self.host.memory_mib) {
+            body["vcpus"] = json!(cpu);
+            body["memMiB"] = json!(mem);
+        }
         body["templateId"] = match self.host.label.as_str() {
             "instantcompute-macos-arm64" => {
                 body["acceptMinimumLease"] = json!(true);
@@ -62,6 +66,9 @@ impl Controller<'_> {
         body
     }
     pub(super) fn recover(&self, id: &str, owner: &str) -> Result<String> {
+        if let Some(api) = self.sandbox() {
+            return api.recover(self, id, owner);
+        }
         if self.host.provider == "daytona" {
             let v = self.dt_find(owner)?;
             return owned(v.get("items").unwrap_or(&v), "labels", id, owner);
@@ -79,6 +86,9 @@ impl Controller<'_> {
         owned(&v["machines"], "metadata", id, owner)
     }
     pub(super) fn create(&self, id: &str, owner: &str) -> Result<(String, String)> {
+        if let Some(api) = self.sandbox() {
+            return api.create(self, id, owner);
+        }
         if self.host.provider == "daytona" {
             return self.dt_create(id, owner);
         }
@@ -101,6 +111,9 @@ impl Controller<'_> {
         Ok((field("machineId")?, field("id")?))
     }
     pub(super) fn wait(&self, op: &str) -> Result<()> {
+        if let Some(api) = self.sandbox() {
+            return api.wait(self, op);
+        }
         if self.host.provider == "daytona" {
             return self.dt_wait(op);
         }
@@ -121,6 +134,9 @@ impl Controller<'_> {
     }
     pub(super) fn delete(&self, id: &str) -> Result<()> {
         ensure!(safe_id(id), "invalid machine");
+        if let Some(api) = self.sandbox() {
+            return api.delete(self, id);
+        }
         if self.host.provider == "daytona" {
             return self.dt_delete(id);
         }
@@ -146,6 +162,14 @@ impl Controller<'_> {
     }
     fn exec(&self, machine: &str, mut body: Value, input: &str) -> Result<()> {
         ensure!(safe_id(machine), "invalid machine");
+        if let Some(api) = self.sandbox() {
+            return api.exec(
+                self,
+                machine,
+                body["cmd"].as_str().context("missing command")?,
+                input,
+            );
+        }
         if self.host.provider == "daytona" {
             return self.dt_exec(
                 machine,

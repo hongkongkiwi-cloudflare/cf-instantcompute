@@ -9,6 +9,9 @@ use std::{
 mod daytona;
 mod direct;
 mod guest;
+mod ops;
+mod sandbox;
+pub use ops::{add, init, providers, report};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +47,12 @@ struct Spec {
     max_hosts: usize,
     start_cost_cents: Option<u64>,
     #[serde(default)]
+    idle_seconds: u64,
+    #[serde(default)]
+    vcpus: Option<u32>,
+    #[serde(default)]
+    memory_mib: Option<u32>,
+    #[serde(default)]
     accept_24h_minimum: bool,
     #[serde(default)]
     accept_windows_license: bool,
@@ -54,6 +63,12 @@ struct Host {
     provider: String,
     snapshot: Option<String>,
     start_cost_cents: Option<u64>,
+    #[serde(default)]
+    idle_seconds: u64,
+    #[serde(default)]
+    vcpus: Option<u32>,
+    #[serde(default)]
+    memory_mib: Option<u32>,
     name: String,
     account: String,
     label: String,
@@ -85,6 +100,8 @@ struct State {
     #[serde(default)]
     owner: Option<String>,
     born: u64,
+    #[serde(default)]
+    idle_until: u64,
     jobs: BTreeMap<usize, Job>,
 }
 #[derive(Serialize, Deserialize)]
@@ -141,19 +158,25 @@ impl Config {
                     a.key_env.is_none() && a.reserve == 0,
                     "local Docker needs no API key or reserve"
                 ),
-                "daytona" => ensure!(
+                "boat" | "e2b" | "daytona" => ensure!(
                     a.key_env.as_deref().is_some_and(safe_id)
                         && a.snapshot.as_deref().is_some_and(valid_label)
                         && a.reserve == 0,
-                    "Daytona needs a key and snapshot"
+                    "Sandbox provider needs a key and snapshot"
                 ),
                 "instabox" => ensure!(a.key_env.as_deref().is_some_and(safe_id), "missing key_env"),
                 _ => anyhow::bail!("unknown provider"),
             }
             for p in &a.pools {
                 ensure!(
-                    a.provider != "daytona" || p.label == "instantcompute-linux-x64",
-                    "Daytona requires dedicated Linux x64"
+                    !matches!(a.provider.as_str(), "daytona" | "boat" | "e2b")
+                        || matches!(
+                            p.label.as_str(),
+                            "instantcompute-linux-x64" | "instantcompute"
+                        )
+                        || (p.label.starts_with("instantcompute-pool-")
+                            && p.label.ends_with("-x64")),
+                    "Sandbox provider requires dedicated Linux x64"
                 );
                 ensure!(
                     self.daily_budget_cents.is_none() || p.start_cost_cents.is_some_and(|n| n > 0),
@@ -162,7 +185,7 @@ impl Config {
                 ensure!(
                     safe_id(&p.name)
                         && p.name.len() <= 24
-                        && managed_label(&p.label)
+                        && (managed_label(&p.label) || p.label == "instantcompute")
                         && (1..=16).contains(&p.max_hosts),
                     "invalid pool, label or max_hosts"
                 );
@@ -177,6 +200,9 @@ impl Config {
                         "duplicate pool or too many hosts"
                     );
                     let h = Host {
+                        idle_seconds: p.idle_seconds,
+                        vcpus: p.vcpus,
+                        memory_mib: p.memory_mib,
                         provider: a.provider.clone(),
                         snapshot: a.snapshot.clone(),
                         start_cost_cents: p.start_cost_cents,
@@ -191,7 +217,30 @@ impl Config {
                         accept_windows_license: p.accept_windows_license,
                     };
                     ensure!(
-                        h.label.starts_with("instantcompute-shared-") == h.shared.is_some(),
+                        h.idle_seconds == 0
+                            || (h.idle_seconds <= 1800
+                                && h.shared.is_some()
+                                && h.provider == "instabox"),
+                        "idle_seconds requires a shared InstaBox pool and must be at most 1800"
+                    );
+                    ensure!(
+                        h.vcpus.is_none() && h.memory_mib.is_none()
+                            || h.provider == "instabox"
+                                && !h.label.contains("macos")
+                                && h.vcpus.is_some_and(|n| n > 0)
+                                && h.memory_mib.is_some_and(|n| n > 0),
+                        "custom sizes require InstaBox vcpus and memory_mib"
+                    );
+                    ensure!(
+                        !h.label.ends_with("arm64")
+                            || h.label == "instantcompute-macos-arm64"
+                            || h.key_env.is_none(),
+                        "ARM64 Linux requires a local ARM64 engine"
+                    );
+                    ensure!(
+                        (h.label.starts_with("instantcompute-shared-")
+                            || h.label == "instantcompute-linux-arm64")
+                            == h.shared.is_some(),
                         "shared mode requires a shared label"
                     );
                     ensure!(
@@ -278,7 +327,7 @@ struct Controller<'a> {
     host: &'a Host,
     journal: PathBuf,
     budget: PathBuf,
-    siblings: Vec<PathBuf>,
+    peers: Vec<(&'a Host, PathBuf)>,
     direct: Option<&'a direct::Direct>,
     spending: Option<(PathBuf, u64)>,
 }
@@ -324,6 +373,15 @@ impl Controller<'_> {
             save(&self.journal, &state)?;
         }
         let remote = h.key_env.is_some();
+        if state.jobs.is_empty()
+            && let Some(machine) = state.machine.as_ref()
+            && (drain || now() >= state.idle_until || now() >= state.born + 3500)
+        {
+            self.delete(machine)?;
+            state.machine = None;
+            state.binding = None;
+            save(&self.journal, &state)?;
+        }
         for (&slot, job) in state.jobs.iter() {
             if job.running
                 && now() < job.deadline
@@ -331,10 +389,16 @@ impl Controller<'_> {
             {
                 continue;
             }
-            if h.shared.is_some() && (!remote || state.jobs.len() > 1) {
+            let warm = !drain
+                && job.running
+                && now() < job.deadline
+                && h.idle_seconds > 0
+                && now() < state.born + 3500;
+            if h.shared.is_some() && (!remote || state.jobs.len() > 1 || warm) {
                 self.remove_container(state.machine.as_deref(), &job.id)?;
             }
             if state.jobs.len() == 1
+                && !warm
                 && let Some(id) = &state.machine
             {
                 self.delete(id)?;
@@ -344,7 +408,11 @@ impl Controller<'_> {
             self.call(slot, "deleted", &job.id)?;
             state.jobs.remove(&slot);
             if state.jobs.is_empty() {
-                state.binding = None
+                if warm {
+                    state.idle_until = now() + h.idle_seconds;
+                } else {
+                    state.binding = None
+                }
             }
             save(&self.journal, &state)?;
             return Ok(false);
@@ -363,6 +431,9 @@ impl Controller<'_> {
         if !waiting {
             return Ok(false);
         }
+        if self.cooling()? {
+            return Ok(false);
+        }
         let guard = lock(&self.budget)?;
         let mut budget: Budget = read(&self.budget)?;
         let day = now() / 86400;
@@ -373,21 +444,11 @@ impl Controller<'_> {
             return Ok(false);
         };
         let create = placement == Placement::StartVm;
-        // The account lock serializes this check with claims and journal updates.
-        // Fill an already running host in this pool before opening another VM.
-        if create && slots > 1 {
-            for path in &self.siblings {
-                let other: State = read(path)?;
-                if other.machine.is_some()
-                    && !other.jobs.is_empty()
-                    && other.jobs.len() < slots
-                    && now() < other.born + 3500
-                {
-                    return Ok(false);
-                }
-            }
+        if self.prefer_peer(&state)? {
+            return Ok(false);
         }
         if create && !self.capacity()? {
+            self.record("unavailable", 0)?;
             return Ok(false);
         }
         if !remote {
@@ -408,6 +469,7 @@ impl Controller<'_> {
         } else {
             None
         };
+        let started = now();
         let reply = self.call(slot, "claim", "")?;
         let Some(id) = reply["id"].as_str() else {
             return Ok(false);
@@ -436,6 +498,9 @@ impl Controller<'_> {
             save(&self.budget, &budget)?
         }
         save(&self.journal, &state)?;
+        if placement != Placement::ReuseVm {
+            self.record("reserved", 0)?;
+        }
         if create {
             state.born = now();
             let (machine, op) = self.create(id, state.owner.as_deref().unwrap())?;
@@ -463,6 +528,7 @@ impl Controller<'_> {
         self.launch(machine, id, jit)?;
         state.jobs.get_mut(&slot).unwrap().running = true;
         save(&self.journal, &state)?;
+        self.record("started", now().saturating_sub(started))?;
         eprintln!("{} slot {slot} started {id}", h.name);
         Ok(false)
     }
@@ -537,14 +603,15 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
             token: token.clone(),
             agent: &cfg.agent,
             host,
-            siblings: hosts
+            peers: hosts
                 .iter()
-                .filter(|v| {
-                    v.name != host.name
-                        && v.name.rsplit_once('-').unwrap().0
-                            == host.name.rsplit_once('-').unwrap().0
+                .filter(|v| v.name != host.name && v.label == host.label)
+                .map(|v| {
+                    (
+                        v,
+                        path.with_extension(format!("{}.runner-state.json", v.name)),
+                    )
                 })
-                .map(|v| path.with_extension(format!("{}.runner-state.json", v.name)))
                 .collect(),
             journal,
             budget,
@@ -559,7 +626,10 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
                     match controller.step(drain) {
                         Ok(true) => break,
                         Ok(false) => (),
-                        Err(e) => eprintln!("{}: {e}", controller.host.name),
+                        Err(e) => {
+                            let _ = controller.record("error", 0);
+                            eprintln!("{}: {e}", controller.host.name)
+                        }
                     }
                     std::thread::sleep(Duration::from_secs(10))
                 }
@@ -702,7 +772,7 @@ mod tests {
             host,
             journal: PathBuf::new(),
             budget: PathBuf::new(),
-            siblings: vec![],
+            peers: vec![],
             direct: None,
             spending: None,
         }

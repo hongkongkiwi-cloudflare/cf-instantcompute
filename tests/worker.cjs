@@ -46,7 +46,7 @@ const mf = new Miniflare({
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
     ADMIN_TOKEN: "x".repeat(32),
-    FLEET_BUDGET: JSON.stringify({daily_cents:40,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
+    FLEET_BUDGET: JSON.stringify({daily_cents:50,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
     FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
     GH_APP_ID: "123",
@@ -178,6 +178,11 @@ async function main() {
     assert.deepEqual(await claim(label),{id:"ic-"+(200+i)});
     assert.equal((await demand()).waiting,false);
   }
+  const retry=async(op,agent)=>(await api("fleet","y".repeat(32),{op,agent,account:"retry",id:"ic-200",label:"instantcompute-macos-arm64"})).json();
+  await retry("deleted","slot0");
+  assert.deepEqual(await retry("claim","replacement"),{id:"ic-200"});
+  await retry("deleted","replacement");
+  assert.equal((await retry("demand","third")).waiting,false);
   assert.equal(await webhook("queued",7,true,301,"instantcompute-shared-linux-x64"),"accepted");
   const exhausted=await api("fleet","y".repeat(32),{op:"claim",agent:"new",account:"other",label:"instantcompute-shared-linux-x64"});
   assert.equal(await exhausted.json(),null);

@@ -31,7 +31,42 @@ struct Cli {
     command: Cmd,
 }
 #[derive(Subcommand)]
+enum ProviderCmd {
+    List,
+    Add {
+        provider: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        key_env: Option<String>,
+        #[arg(long)]
+        snapshot: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        daily_limit: u32,
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+    },
+}
+#[derive(Subcommand)]
 enum Cmd {
+    /// Initialize a new runner configuration
+    Init {
+        #[arg(default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value = "builder")]
+        agent: String,
+        #[arg(long)]
+        repository: Option<String>,
+    },
+    #[command(subcommand)]
+    Provider(ProviderCmd),
+    /// Print JSON lines or Prometheus textfile metrics
+    Report {
+        #[arg(default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long)]
+        prometheus: bool,
+    },
     /// Preview or apply a self-hosted Worker and optional independent Pulumi stack
     Setup {
         #[arg(long)]
@@ -42,7 +77,9 @@ enum Cmd {
         apply: bool,
     },
     /// Scale dedicated VMs and shared hosts via GitHub directly or a Worker
+    #[command(alias = "serve")]
     Runner {
+        #[arg(default_value = "runner.local.json")]
         config: PathBuf,
         /// Validate configuration without contacting any service
         #[arg(long)]
@@ -358,6 +395,39 @@ fn main() -> Result<std::process::ExitCode> {
             if *apply {
                 deploy(false)?;
             }
+            0
+        }
+        Cmd::Init {
+            file,
+            agent,
+            repository,
+        } => {
+            runner::init(file, agent, repository.as_deref())?;
+            0
+        }
+        Cmd::Provider(cmd) => {
+            match cmd {
+                ProviderCmd::List => runner::providers(),
+                ProviderCmd::Add {
+                    provider,
+                    name,
+                    key_env,
+                    snapshot,
+                    daily_limit,
+                    file,
+                } => runner::add(
+                    file,
+                    provider,
+                    name.as_deref().unwrap_or(provider),
+                    key_env.as_deref(),
+                    snapshot.as_deref(),
+                    *daily_limit,
+                )?,
+            };
+            0
+        }
+        Cmd::Report { file, prometheus } => {
+            runner::report(file, *prometheus)?;
             0
         }
         Cmd::Runner {

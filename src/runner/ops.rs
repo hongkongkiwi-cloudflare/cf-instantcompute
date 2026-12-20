@@ -1,0 +1,253 @@
+use super::*;
+#[derive(Default, Serialize, Deserialize)]
+struct Stats {
+    reservations: u64,
+    estimated_cents: u64,
+    started: u64,
+    errors: u64,
+    unavailable: u64,
+    boot_seconds: u64,
+    retry_at: u64,
+    updated: u64,
+}
+fn rank<'a>(host: &'a Host, s: &State, stats: &Stats) -> (bool, u64, u64, &'a str) {
+    (
+        s.machine.is_none(),
+        host.start_cost_cents.unwrap_or(u64::MAX),
+        stats.boot_seconds.checked_div(stats.started).unwrap_or(0),
+        &host.name,
+    )
+}
+impl Controller<'_> {
+    pub(super) fn record(&self, event: &str, duration: u64) -> Result<()> {
+        let path = self.journal.with_extension("stats");
+        let mut stats: Stats = read(&path)?;
+        stats.updated = now();
+        match event {
+            "started" => {
+                stats.started += 1;
+                stats.boot_seconds += duration;
+                stats.retry_at = 0
+            }
+            "reserved" => {
+                stats.reservations += 1;
+                stats.estimated_cents = stats
+                    .estimated_cents
+                    .saturating_add(self.host.start_cost_cents.unwrap_or(0))
+            }
+            "error" => {
+                stats.errors += 1;
+                stats.retry_at = now() + 60
+            }
+            _ => {
+                stats.unavailable += 1;
+                stats.retry_at = now() + 30
+            }
+        }
+        save(&path, &stats)?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.journal.with_extension("jsonl"))?;
+        writeln!(
+            f,
+            "{}",
+            json!({"at":stats.updated,"host":self.host.name,"event":event,"seconds":duration,"price_cents":self.host.start_cost_cents})
+        )?;
+        Ok(())
+    }
+    pub(super) fn cooling(&self) -> Result<bool> {
+        Ok(read::<Stats>(&self.journal.with_extension("stats"))?.retry_at > now())
+    }
+    pub(super) fn prefer_peer(&self, state: &State) -> Result<bool> {
+        let mine: Stats = read(&self.journal.with_extension("stats"))?;
+        for (h, path) in &self.peers {
+            let other: State = read(path)?;
+            let stats: Stats = read(&path.with_extension("stats"))?;
+            if stats.retry_at > now() || rank(h, &other, &stats) >= rank(self.host, state, &mine) {
+                continue;
+            }
+            let budget = if h.account == self.host.account {
+                self.budget.clone()
+            } else {
+                let name = self
+                    .budget
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .context("invalid budget path")?;
+                let prefix = name
+                    .strip_suffix(&format!("{}.runner-budget.json", self.host.account))
+                    .context("bad budget")?;
+                self.budget
+                    .with_file_name(format!("{prefix}{}.runner-budget.json", h.account))
+            };
+            let b: Budget = read(&budget)?;
+            if h.placement(
+                &other,
+                if b.day == now() / 86400 { b.used } else { 0 },
+                true,
+                now(),
+            )
+            .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+pub fn report(path: &Path, prom: bool) -> Result<()> {
+    let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
+    for h in cfg.hosts()? {
+        let p = path.with_extension(format!("{}.runner-state.json", h.name));
+        let stats: Stats = read(&p.with_extension("stats"))?;
+        let state: State = read(&p)?;
+        if prom {
+            for (metric, value) in [
+                ("reservations_total", stats.reservations),
+                ("errors_total", stats.errors),
+                ("launches_total", stats.started),
+                ("estimated_cents_total", stats.estimated_cents),
+                ("boot_seconds_total", stats.boot_seconds),
+                ("jobs", state.jobs.len() as u64),
+            ] {
+                println!("instantcompute_{metric}{{host=\"{}\"}} {value}", h.name)
+            }
+        } else {
+            println!(
+                "{}",
+                json!({"host":h.name,"provider":h.provider,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats})
+            )
+        }
+    }
+    Ok(())
+}
+pub fn providers() {
+    for (name, platform, mode) in [
+        (
+            "instabox",
+            "linux-x64 windows-x64 macos-arm64",
+            "dedicated/shared",
+        ),
+        ("docker", "linux-x64 linux-arm64", "shared"),
+        ("podman", "linux-x64 linux-arm64", "shared"),
+        ("boat", "linux-x64", "snapshot"),
+        ("daytona", "linux-x64", "snapshot"),
+        ("e2b", "linux-x64", "template"),
+    ] {
+        println!("{name:12} {mode:18} {platform}");
+    }
+}
+pub fn init(path: &Path, agent: &str, repo: Option<&str>) -> Result<()> {
+    ensure!(safe_id(agent) && agent.len() <= 32, "invalid agent");
+    let mut v = json!({"agent":agent,"accounts":[]});
+    if let Some(r) = repo {
+        v["repository"] = json!(r)
+    }
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?
+        .write_all(&serde_json::to_vec_pretty(&v)?)?;
+    println!("Add a source with ic provider add");
+    Ok(())
+}
+pub fn add(
+    path: &Path,
+    provider: &str,
+    name: &str,
+    key: Option<&str>,
+    snapshot: Option<&str>,
+    limit: u32,
+) -> Result<()> {
+    let _guard = lock(path)?;
+    let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"daily_limit":limit,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
+    if matches!(provider, "docker" | "podman") {
+        let out = Command::new(provider)
+            .args([
+                "image",
+                "inspect",
+                "ic-runner:local",
+                "--format",
+                "{{.Id}} {{.Architecture}}",
+            ])
+            .output()?;
+        ensure!(out.status.success(), "build ic-runner:local first");
+        let (id, arch) = std::str::from_utf8(&out.stdout)?
+            .trim()
+            .split_once(' ')
+            .context("invalid image metadata")?;
+        let suffix = match arch {
+            "arm64" => "arm64",
+            "amd64" => "x64",
+            _ => anyhow::bail!("unsupported architecture"),
+        };
+        account["pools"][0] = json!({"name":"tests","label":format!("instantcompute-shared-linux-{suffix}"),"shared":{"slots":1,"image":id}});
+    }
+    v["accounts"]
+        .as_array_mut()
+        .context("missing accounts")?
+        .push(account);
+    serde_json::from_value::<Config>(v.clone())?.hosts()?;
+    save(path, &v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reuse_then_price_then_latency() {
+        let config: Config =
+            serde_json::from_str(include_str!("../../examples/runner.json")).unwrap();
+        let mut h = config.hosts().unwrap();
+        h[0].start_cost_cents = Some(20);
+        h[1].start_cost_cents = Some(5);
+        let cold = State::default();
+        let warm = State {
+            machine: Some("vm".into()),
+            ..Default::default()
+        };
+        let stats = Stats::default();
+        assert!(rank(&h[1], &cold, &stats) < rank(&h[0], &cold, &stats));
+        assert!(rank(&h[0], &warm, &stats) < rank(&h[1], &cold, &stats));
+        h[1].start_cost_cents = Some(20);
+        assert!(
+            rank(&h[1], &cold, &stats)
+                < rank(
+                    &h[0],
+                    &cold,
+                    &Stats {
+                        started: 1,
+                        boot_seconds: 45,
+                        ..Default::default()
+                    }
+                )
+        );
+    }
+    #[test]
+    fn snapshot_providers_reject_shared_and_windows() {
+        for provider in ["boat", "e2b", "daytona"] {
+            let mut v = json!({"agent":"demo","accounts":[{"provider":provider,"key_env":"TOKEN","name":"remote","daily_limit":1,"snapshot":"runner","pools":[{"name":"build","label":"instantcompute-pool-rust-x64"}]}]});
+            assert!(
+                serde_json::from_value::<Config>(v.clone())
+                    .unwrap()
+                    .hosts()
+                    .is_ok()
+            );
+            for label in [
+                "instantcompute-windows-x64",
+                "instantcompute-shared-linux-x64",
+                "instantcompute-linux-arm64",
+            ] {
+                v["accounts"][0]["pools"][0]["label"] = json!(label);
+                assert!(
+                    serde_json::from_value::<Config>(v.clone())
+                        .unwrap()
+                        .hosts()
+                        .is_err()
+                )
+            }
+        }
+    }
+}

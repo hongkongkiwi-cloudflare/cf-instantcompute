@@ -1,0 +1,7 @@
+*
+!Cargo.*
+!core/**
+!worker/Cargo.toml
+!worker/src/**
+!examples/runner.json
+!src/**

@@ -108,14 +108,19 @@ pub struct Choice {
 
 /// Only the outbound runner agent may claim these platform-specific jobs.
 pub fn managed_label(label: &str) -> bool {
-    matches!(
-        label,
-        "instantcompute-linux-x64"
-            | "instantcompute-shared-linux-x64"
-            | "instantcompute-shared-linux-arm64"
-            | "instantcompute-macos-arm64"
-            | "instantcompute-windows-x64"
-    )
+    (valid_label(label)
+        && (label.starts_with("instantcompute-pool-")
+            || label.starts_with("instantcompute-shared-pool-"))
+        && (label.ends_with("-x64") || label.ends_with("-arm64")))
+        || matches!(
+            label,
+            "instantcompute-linux-x64"
+                | "instantcompute-linux-arm64"
+                | "instantcompute-shared-linux-x64"
+                | "instantcompute-shared-linux-arm64"
+                | "instantcompute-macos-arm64"
+                | "instantcompute-windows-x64"
+        )
 }
 pub fn valid_label(s: &str) -> bool {
     !s.is_empty()

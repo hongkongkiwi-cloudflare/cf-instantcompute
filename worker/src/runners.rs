@@ -66,7 +66,7 @@ impl Scheduler {
                 jobs.entry(name.clone())
                     .or_insert_with(|| json!({"phase":"done","expires":now()+3600,"repo":repo}));
                 if let Some(j) = jobs.get_mut(&name)
-                    && j["phase"] == "waiting"
+                    && (j["phase"] == "waiting" || j["phase"] == "claimed")
                 {
                     j["phase"] = json!("done")
                 }
@@ -376,7 +376,22 @@ kill -0 "$pid""#;
             }
             Some("status") => return Response::from_json(&reply),
             Some("deleted") => {
-                j["phase"] = json!("done");
+                // A caller that never requested JIT has no GitHub registration.
+                // Allow one more placement only after confirmed cleanup.
+                if j["phase"] == "claimed"
+                    && j["retried"] != true
+                    && j["queued"].as_u64().is_some_and(|q| now() < q + 900)
+                    && ic_core::managed_label(j["label"].as_str().unwrap_or_default())
+                {
+                    j["phase"] = json!("waiting");
+                    j["retried"] = json!(true);
+                    j["expires"] = json!(j["queued"].as_u64().unwrap() + 900);
+                    j["fleet"] = Value::Null;
+                    j["account"] = Value::Null;
+                    store.set_alarm(Duration::from_secs(2)).await?;
+                } else {
+                    j["phase"] = json!("done");
+                }
             }
             _ => return Response::error("invalid transition", 409),
         }
