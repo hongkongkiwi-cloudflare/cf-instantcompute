@@ -267,7 +267,7 @@ impl Controller<'_> {
                 "--filter",
                 &filter,
                 "--filter",
-                &format!("name=^/{name}$"),
+                &format!("name=^/?{name}$"),
             ])
             .env_remove("IC_FLEET_TOKEN")
             .env_remove("IC_GITHUB_TOKEN")

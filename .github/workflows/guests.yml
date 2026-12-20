@@ -1,0 +1,39 @@
+name: Guest compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', '.github/workflows/guests.yml']
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'macOS'
+        run: sh src/runner/macos.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./src/runner/windows.ps1
+      - if: runner.os == 'Linux'
+        name: Exercise two rootless Podman guests and verify cleanup
+        run: |
+          set -eu
+          podman info --format '{{.Host.Security.Rootless}}' | grep -x true
+          podman build -t ic-runner:local -f bridge/Dockerfile bridge
+          cargo run --locked --bin ic -- init
+          cargo run --locked --bin ic -- provider add podman
+          export IC_TEST_ENGINE=podman IC_TEST_ARCH=x64
+          IC_TEST_IMAGE=$(jq -er '.accounts[0].pools[0].shared.image' runner.local.json)
+          export IC_TEST_IMAGE
+          cargo test --locked --bin ic runner::tests::concurrent_docker_jobs -- --ignored --exact
+          remaining=$(podman ps -aq --filter label=ic.job)
+          test -z "$remaining"

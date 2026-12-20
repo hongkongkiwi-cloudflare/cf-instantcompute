@@ -1,5 +1,5 @@
-FROM rust:1-slim-bookworm AS rust-tools
-FROM ubuntu:24.04
+FROM docker.io/library/rust:1-slim-bookworm AS rust-tools
+FROM docker.io/library/ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git jq build-essential libicu74 libssl3t64 libkrb5-3 zlib1g util-linux && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/actions-runner
 ARG TARGETARCH
