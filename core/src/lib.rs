@@ -106,6 +106,17 @@ pub struct Choice {
     pub runner: Option<String>,
 }
 
+/// Only the outbound runner agent may claim these platform-specific jobs.
+pub fn managed_label(label: &str) -> bool {
+    matches!(
+        label,
+        "instantcompute-linux-x64"
+            | "instantcompute-shared-linux-x64"
+            | "instantcompute-shared-linux-arm64"
+            | "instantcompute-macos-arm64"
+            | "instantcompute-windows-x64"
+    )
+}
 pub fn valid_label(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 100

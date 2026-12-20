@@ -20,7 +20,9 @@ impl Scheduler {
         else {
             return Response::ok("ignored");
         };
+        let managed = ic_core::managed_label(label);
         let (cpus, mem) = match label {
+            _ if managed => (0, 0),
             LABEL
             | "instantcompute"
             | "instantcompute-medium"
@@ -58,7 +60,7 @@ impl Scheduler {
                 if jobs.contains_key(&name) {
                     return Response::ok("duplicate");
                 }
-                jobs.insert(name, json!({"phase":"waiting","queued":now(),"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
+                jobs.insert(name, json!({"phase":"waiting","fallback":managed,"queued":now(),"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
             }
             Some("completed") => {
                 jobs.entry(name.clone())
@@ -124,7 +126,8 @@ impl Scheduler {
         {
             j["last_check"] = json!(now());
             pending = true;
-            if j["label"] != "instantcompute-arm64"
+            if !ic_core::managed_label(j["label"].as_str().unwrap_or_default())
+                && j["label"] != "instantcompute-arm64"
                 && let Some(choice) = self.choose(pool, &Filter::default(), false).await?
             {
                 j["phase"] = json!("creating");
@@ -302,6 +305,15 @@ kill -0 "$pid""#;
         let Some(agent) = msg["agent"].as_str().filter(|s| valid_label(s)) else {
             return Response::error("bad agent", 400);
         };
+        if msg["op"] == "demand" {
+            let waiting = jobs.values().any(|j| {
+                j["phase"] == "waiting"
+                    && j["fallback"] == true
+                    && j["label"] == msg["label"]
+                    && j["expires"].as_u64().unwrap_or_default() > now()
+            });
+            return Response::from_json(&json!({"waiting":waiting}));
+        }
         if msg["op"] == "claim" {
             let Some(account) = msg["account"].as_str().filter(|s| valid_label(s)) else {
                 return Response::error("bad account", 400);
@@ -320,6 +332,30 @@ kill -0 "$pid""#;
             }) else {
                 return Response::from_json(&Value::Null);
             };
+            // Reserve before exposing the claim. Failed handoffs stay charged.
+            if let Ok(policy) = self.env.var("FLEET_BUDGET") {
+                let policy: Value = serde_json::from_str(&policy.to_string())?;
+                let label = j["label"].as_str().unwrap_or_default();
+                let (Some(limit), Some(cost)) = (
+                    policy["daily_cents"].as_u64(),
+                    policy["labels"][label].as_u64().filter(|v| *v > 0),
+                ) else {
+                    return Response::error("missing fleet budget policy", 403);
+                };
+                let day = now() / 86400;
+                let ledger: Value = store.get("fleet_spend").await?.unwrap_or(Value::Null);
+                let used = if ledger["day"] == day {
+                    ledger["used"].as_u64().unwrap_or(u64::MAX)
+                } else {
+                    0
+                };
+                if cost > limit.saturating_sub(used) {
+                    return Response::from_json(&Value::Null);
+                }
+                store
+                    .put("fleet_spend", json!({"day":day,"used":used+cost}))
+                    .await?;
+            }
             let reply = json!({"id":id});
             j["phase"] = json!("claimed");
             j["account"] = json!(account);

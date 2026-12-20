@@ -1,0 +1,27 @@
+{
+  "agent": "builds",
+  "accounts": [
+    {
+      "name": "primary",
+      "provider": "instabox",
+      "key_env": "IB_PRIMARY",
+      "daily_limit": 10,
+      "reserve": 20,
+      "pools": [
+        {
+          "name": "clean",
+          "label": "instantcompute-linux-x64",
+          "max_hosts": 2
+        },
+        {
+          "name": "tests",
+          "label": "instantcompute-shared-linux-x64",
+          "shared": {
+            "slots": 4,
+            "image": "ghcr.io/example/runner@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ]
+    }
+  ]
+}

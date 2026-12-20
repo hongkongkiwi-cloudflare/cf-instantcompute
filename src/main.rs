@@ -1,5 +1,6 @@
 mod fleet;
 mod github;
+mod runner;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use ic_core::*;
@@ -39,6 +40,16 @@ enum Cmd {
         pulumi_dir: Option<PathBuf>,
         #[arg(long)]
         apply: bool,
+    },
+    /// Scale dedicated VMs and shared hosts via GitHub directly or a Worker
+    Runner {
+        config: PathBuf,
+        /// Validate configuration without contacting any service
+        #[arg(long)]
+        check: bool,
+        /// Finish active jobs, remove capacity and exit
+        #[arg(long, conflicts_with = "check")]
+        drain: bool,
     },
     /// Poll for fallback CI work using a local provider fleet
     Fleet {
@@ -347,6 +358,14 @@ fn main() -> Result<std::process::ExitCode> {
             if *apply {
                 deploy(false)?;
             }
+            0
+        }
+        Cmd::Runner {
+            config,
+            check,
+            drain,
+        } => {
+            runner::run(config, cli.coordinator.as_deref(), *check, *drain)?;
             0
         }
         Cmd::Fleet { profiles, once } => {

@@ -46,6 +46,7 @@ const mf = new Miniflare({
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
     ADMIN_TOKEN: "x".repeat(32),
+    FLEET_BUDGET: JSON.stringify({daily_cents:40,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
     FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
     GH_APP_ID: "123",
@@ -91,14 +92,14 @@ const mf = new Miniflare({
     return new Response("", { status: 404 });
   },
 });
-async function webhook(action,id=7,priv=true,job=123) {
+async function webhook(action,id=7,priv=true,job=123,label="instantcompute-medium") {
   const body = JSON.stringify({
     action,
     installation:{id:42}, repository: { id, full_name: "org/repo", private: priv },
     workflow_job: {
       id: job,
       runner_name: "ic-"+job,
-      labels: ["instantcompute-medium"],
+      labels: [label],
     },
   });
   return (
@@ -167,6 +168,19 @@ async function main() {
   assert.equal(await webhook("completed",7,true,124),"accepted");
   assert.equal((await (await fleet("status")).json()).release,true);
   assert.equal((await fleet("deleted")).status,200);
+  n=10;
+  for (const [i,label] of ["instantcompute-macos-arm64","instantcompute-windows-x64","instantcompute-shared-linux-x64"].entries()) {
+    assert.equal(await webhook("queued",7,true,200+i,label),"accepted");
+    const demand=async()=> (await api("fleet","y".repeat(32),{op:"demand",agent:"slot"+i,label})).json();
+    assert.equal((await demand()).waiting,true);
+    const claim = async label => (await api("fleet","y".repeat(32),{op:"claim",agent:"slot"+i,account:"test",label})).json();
+    assert.equal(await claim("instantcompute-medium"),null);
+    assert.deepEqual(await claim(label),{id:"ic-"+(200+i)});
+    assert.equal((await demand()).waiting,false);
+  }
+  assert.equal(await webhook("queued",7,true,301,"instantcompute-shared-linux-x64"),"accepted");
+  const exhausted=await api("fleet","y".repeat(32),{op:"claim",agent:"new",account:"other",label:"instantcompute-shared-linux-x64"});
+  assert.equal(await exhausted.json(),null);
   const report=await (await api("admin","x".repeat(32))).json();
   assert.equal(report.jobs.find(x=>x.id==="ic-124").phase,"done");
   assert(!JSON.stringify(report).includes("mock-config"));

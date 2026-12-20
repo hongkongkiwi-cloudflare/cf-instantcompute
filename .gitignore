@@ -10,3 +10,9 @@ pool.lock
 
 *.fleet-state.json
 *.fleet-state.lock
+
+*.runner-state.*
+*.runner-budget.*
+
+*.runner-claims.*
+*.runner-spend.*
