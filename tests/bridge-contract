@@ -2,7 +2,7 @@
 # Offline contract for the optional helper. Never submit lifecycle operations.
 set -euo pipefail
 umask 077
-expected='agentcore aws blaxel boat cloudflare codesandbox colab daytona digitalocean docker e2b freestyle gcloud hetzner instabox modal railway runloop runpod tensorlake vercel vultr'
+expected=$(cat "$(dirname "$0")/provider-ids")
 catalog=$(ic-panda catalog)
 registry=$(ic-panda providers)
 jq -e --arg expected "$expected" --argjson registry "$registry" '

@@ -19,7 +19,35 @@ fn owned(rows: &Value, field: &str, name: &str, owner: &str) -> Result<String> {
     ensure!(matches.next().is_none(), "ambiguous ownership");
     Ok(id.to_owned())
 }
+pub(super) fn confirm_absent(req: RequestBuilder) -> Result<()> {
+    let response = req.send()?;
+    ensure!(
+        response.status() == reqwest::StatusCode::NOT_FOUND,
+        "provider has not confirmed deletion ({})",
+        response.status()
+    );
+    Ok(())
+}
 impl Controller<'_> {
+    #[cfg(test)]
+    pub(super) fn fixture(&self, path: &str) -> Option<reqwest::Url> {
+        (self.url.scheme() == "http" && self.url.host_str() == Some("127.0.0.1"))
+            .then(|| self.url.join(path).unwrap())
+    }
+    pub(super) fn sandbox_token(&self) -> Result<String> {
+        #[cfg(test)]
+        if self.fixture("/").is_some() {
+            return Ok("fixture-only".into());
+        }
+        let value = env::var(
+            self.host
+                .key_env
+                .as_ref()
+                .context("missing provider credential")?,
+        )?;
+        ensure!(!value.trim().is_empty(), "empty provider key");
+        Ok(value)
+    }
     fn account(&self) -> Account {
         Account {
             name: self.host.name.clone(),
@@ -42,7 +70,16 @@ impl Controller<'_> {
     }
     pub(super) fn capacity(&self) -> Result<bool> {
         if self.sandbox().is_some() || self.host.provider == "daytona" {
-            return Ok(!env::var(self.host.key_env.as_ref().unwrap())?.is_empty());
+            return Ok(!self.sandbox_token()?.is_empty());
+        }
+        #[cfg(test)]
+        if let Some(url) = self.fixture("/usage") {
+            let v = self.client.get(url).send()?.error_for_status()?.json()?;
+            return Ok(Provider::Instabox
+                .capacity(&v)
+                .context("invalid usage")?
+                .score(self.host.reserve, 0)
+                .is_some());
         }
         Ok(usage(&self.client, &self.account())?
             .score(self.host.reserve, 0)
@@ -148,6 +185,27 @@ impl Controller<'_> {
         }
         anyhow::bail!("machine operation timed out")
     }
+    pub(super) fn still_present(&self, id: &str) -> Result<bool> {
+        ensure!(safe_id(id), "invalid machine");
+        let get = reqwest::Method::GET;
+        let request = if let Some(api) = self.sandbox() {
+            api.api(self, get, &format!("/sandboxes/{id}"))?
+        } else if self.host.provider == "daytona" {
+            self.daytona(get, &format!("/{id}"))?
+        } else {
+            self.api(get, &format!("machines/{id}"))?
+        };
+        let response = request.send()?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let machine: Value = response.error_for_status()?.json()?;
+        ensure!(
+            machine["id"] == id || machine["sandboxID"] == id,
+            "unexpected machine identity"
+        );
+        Ok(true)
+    }
     pub(super) fn delete(&self, id: &str) -> Result<()> {
         ensure!(safe_id(id), "invalid machine");
         if let Some(api) = self.sandbox() {
@@ -174,7 +232,7 @@ impl Controller<'_> {
                     .context("missing delete operation")?,
             )?;
         }
-        Ok(())
+        confirm_absent(self.api(reqwest::Method::GET, &format!("machines/{id}"))?)
     }
     fn exec(&self, machine: &str, body: Value, input: &str) -> Result<()> {
         ensure!(safe_id(machine), "invalid machine");

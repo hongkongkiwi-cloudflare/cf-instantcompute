@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Exercise a real controller crash on an isolated GitHub-hosted worker.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+umask 077
+dir=$(mktemp -d)
+file="$dir/crash.local.json"
+ic init "$file" --local-only
+ic provider add podman --image ic-runner:local --file "$file" --daily-limit 2
+run=(ic ci --file "$file" run --offline -- sh -ec)
+"${run[@]}" 'touch /tmp/before-crash; sleep 120' &
+pid=$!
+for _ in {1..60}; do
+    kill -0 "$pid"
+    marker=$(find "$dir" -name '*.slot-0.json' -print -quit)
+    if [[ -n $marker ]]; then
+        id=$(jq -er '.id | select(test("^ci-[0-9a-f]{32}$"))' "$marker")
+        name="ic-runner-$id"
+        if podman exec "$name" test -f /tmp/before-crash 2>/dev/null; then
+            break
+        fi
+    fi
+    sleep 1
+done
+podman exec "$name" test -f /tmp/before-crash
+kill -KILL "$pid"
+status=0
+wait "$pid" || status=$?
+test "$status" = 137
+test -f "$marker"
+podman container exists "$name"
+# shellcheck disable=SC2016
+"${run[@]}" 'test ! -e /tmp/before-crash && test "$(id -u)" = 1000'
+test ! -e "$marker"
+test -z "$(podman ps -aq --filter label=ic.job)"
+ic report "$file" | jq -e '.daily_used==2 and .ci_markers==0 and .slots_free==1'
+ic inventory "$file" | jq -e '.tracked==0 and .not_visible==0'
+rm -rf "$dir"

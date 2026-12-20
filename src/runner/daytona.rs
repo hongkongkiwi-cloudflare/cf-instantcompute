@@ -23,11 +23,17 @@ fn toolbox(proxy: &str, id: &str) -> Result<String> {
     ))
 }
 impl Controller<'_> {
-    fn daytona(&self, m: Method, path: &str) -> Result<RequestBuilder> {
+    pub(super) fn daytona(&self, m: Method, path: &str) -> Result<RequestBuilder> {
+        let url = format!("https://app.daytona.io/api/sandbox{path}");
+        #[cfg(test)]
+        let url = self
+            .fixture(&format!("/sandbox{path}"))
+            .map(String::from)
+            .unwrap_or(url);
         Ok(self
             .client
-            .request(m, format!("https://app.daytona.io/api/sandbox{path}"))
-            .bearer_auth(env::var(self.host.key_env.as_ref().unwrap())?))
+            .request(m, url)
+            .bearer_auth(self.sandbox_token()?))
     }
     pub(super) fn dt_create(&self, id: &str, owner: &str) -> Result<(String, String)> {
         let v:Value=self.daytona(Method::POST,"")?.json(&json!({"name":id,"snapshot":self.host.snapshot,"labels":{"ic_owner":owner},"autoStopInterval":65,"autoDeleteInterval":0})).send()?.error_for_status()?.json()?;
@@ -55,6 +61,7 @@ impl Controller<'_> {
         let r = self.daytona(Method::DELETE, &format!("/{id}"))?.send()?;
         if r.status() != reqwest::StatusCode::NOT_FOUND {
             r.error_for_status()?;
+            guest::confirm_absent(self.daytona(Method::GET, &format!("/{id}"))?)?;
         }
         Ok(())
     }
@@ -68,6 +75,11 @@ impl Controller<'_> {
             v["toolboxProxyUrl"].as_str().context("missing toolbox")?,
             id,
         )?;
+        #[cfg(test)]
+        let url = self
+            .fixture("/process/execute")
+            .map(String::from)
+            .unwrap_or(url);
         let cmd = format!(
             "sh -c '{}' <<'IC_END'\n{input}\nIC_END",
             script.replace('\'', "'\"'\"'")
@@ -75,7 +87,7 @@ impl Controller<'_> {
         let r: Value = self
             .client
             .post(url)
-            .bearer_auth(env::var(self.host.key_env.as_ref().unwrap())?)
+            .bearer_auth(self.sandbox_token()?)
             .json(&json!({"command":cmd,"timeout":180}))
             .send()?
             .error_for_status()?

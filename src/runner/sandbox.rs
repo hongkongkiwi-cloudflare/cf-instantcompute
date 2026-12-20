@@ -15,9 +15,17 @@ impl Controller<'_> {
     }
 }
 impl Sandbox {
-    fn api(&self, c: &Controller<'_>, method: Method, path: &str) -> Result<RequestBuilder> {
-        let token = env::var(c.host.key_env.as_ref().context("missing key variable")?)?;
-        ensure!(!token.trim().is_empty(), "empty provider key");
+    pub(super) fn api(
+        &self,
+        c: &Controller<'_>,
+        method: Method,
+        path: &str,
+    ) -> Result<RequestBuilder> {
+        let token = c.sandbox_token()?;
+        #[cfg(test)]
+        if let Some(url) = c.fixture(path) {
+            return Ok(c.client.request(method, url));
+        }
         Ok(match self {
             Self::Boat => c
                 .client
@@ -110,6 +118,7 @@ impl Sandbox {
         let r = req.send()?;
         if r.status() != reqwest::StatusCode::NOT_FOUND {
             r.error_for_status()?;
+            guest::confirm_absent(self.api(c, Method::GET, &format!("/sandboxes/{id}"))?)?;
         }
         Ok(())
     }
@@ -154,9 +163,15 @@ impl Sandbox {
                 let mut frame = vec![0];
                 frame.extend((payload.len() as u32).to_be_bytes());
                 frame.extend(payload);
+                let url = format!("https://49983-{id}.{domain}/process.Process/Start");
+                #[cfg(test)]
+                let url = c
+                    .fixture("/process.Process/Start")
+                    .map(String::from)
+                    .unwrap_or(url);
                 let response = c
                     .client
-                    .post(format!("https://49983-{id}.{domain}/process.Process/Start"))
+                    .post(url)
                     .basic_auth("user", Some(""))
                     .header("X-Access-Token", token)
                     .header("Content-Type", "application/connect+json")

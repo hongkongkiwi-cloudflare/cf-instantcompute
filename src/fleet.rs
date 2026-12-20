@@ -9,6 +9,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
+    #[cfg(test)]
+    #[serde(skip)]
+    helper: Option<PathBuf>,
     name: String,
     provider: String,
     dir: PathBuf,
@@ -56,7 +59,14 @@ fn now() -> u64 {
 }
 impl Profile {
     fn invoke(&self, op: &str, id: &str, cmd: Option<&str>) -> Result<Value> {
-        let mut helper = Command::new("ic-panda");
+        #[cfg(test)]
+        let program = self
+            .helper
+            .as_deref()
+            .unwrap_or_else(|| Path::new("ic-panda"));
+        #[cfg(not(test))]
+        let program = "ic-panda";
+        let mut helper = Command::new(program);
         helper.arg(&self.dir).args([&self.provider, op, id]);
         if op == "keep-alive" {
             helper.arg("60");
@@ -147,7 +157,6 @@ impl Fleet {
         Ok(())
     }
     fn step(&self, client: &Client, url: &str, key: &str, path: &Path) -> Result<()> {
-        let mut state: Journal = read(path)?;
         let call = |op: &str, id: &str, p: &Profile| -> Result<Value> {
             Ok(client
                 .post(url)
@@ -157,6 +166,14 @@ impl Fleet {
                 .error_for_status()?
                 .json()?)
         };
+        self.advance(path, call)
+    }
+    fn advance(
+        &self,
+        path: &Path,
+        mut call: impl FnMut(&str, &str, &Profile) -> Result<Value>,
+    ) -> Result<()> {
+        let mut state: Journal = read(path)?;
         if let Some(job) = &state.active {
             let p = self
                 .profiles
@@ -166,16 +183,38 @@ impl Fleet {
             if !job.deleted {
                 if job.started
                     && now() < job.deadline
-                    && call("status", &job.id, p)?["release"] == false
+                    && !call("status", &job.id, p)?["release"]
+                        .as_bool()
+                        .context("invalid release decision")?
                 {
                     return Ok(());
                 }
                 let native=job.native.as_deref().context("ambiguous create: inspect provider for machine named after the journal job before clearing it")?;
-                p.invoke("delete", native, None)?;
+                ensure!(
+                    p.invoke("delete", native, None)? == true,
+                    "provider did not acknowledge deletion"
+                );
                 state.active.as_mut().unwrap().deleted = true;
                 save(path, &state)?;
             }
-            call("deleted", &state.active.as_ref().unwrap().id, p)?;
+            // The helper may acknowledge deletion before its inventory converges.
+            let inventory = p.invoke("list", "", None)?;
+            let rows = inventory.as_array().context("invalid provider inventory")?;
+            let prefix = format!("{}:", p.provider);
+            ensure!(
+                rows.iter().all(|r| r["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(&prefix) && id.len() > prefix.len())),
+                "inventory contains unidentified machines"
+            );
+            ensure!(
+                summarize(p, &state, &inventory)?["journal"] == "deleted",
+                "provider still lists the deleted machine"
+            );
+            ensure!(
+                call("deleted", &state.active.as_ref().unwrap().id, p)?["release"].is_boolean(),
+                "missing cleanup acknowledgement"
+            );
             state.active = None;
             return save(path, &state);
         }
@@ -227,6 +266,7 @@ impl Fleet {
             let native = machine["id"]
                 .as_str()
                 .and_then(|n| n.strip_prefix(&format!("{}:", p.provider)))
+                .filter(|id| !id.is_empty())
                 .context("invalid provider response")?;
             state.active.as_mut().unwrap().native = Some(native.into());
             save(path, &state)?;
@@ -359,6 +399,7 @@ mod tests {
     use super::*;
     fn profile(name: &str, provider: &str) -> Profile {
         Profile {
+            helper: None,
             name: name.into(),
             provider: provider.into(),
             dir: std::env::temp_dir(),
@@ -429,5 +470,105 @@ mod tests {
             };
             assert!(f.validate().is_err());
         }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn bridge_restart_matrix() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = env::temp_dir().join(format!("ic-bridge-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root)?;
+        let helper = root.join("helper");
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+set -eu
+cd "$1"
+echo "$3" >> calls
+case "$3" in
+  check) echo 60 ;;
+  create) [ ! -f lost ] || exit 1; printf '{"id":"%s:guest"}\n' "$2" ;;
+  exec) cat >/dev/null; test "$4" = guest; echo '{"exitCode":0}' ;;
+  keep-alive) test "$4" = guest; echo true ;;
+  delete) test "$4" = guest; [ ! -f fail ] || exit 1; echo true ;;
+  list) cat inventory ;;
+  *) exit 2 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+        let mut tested = 0;
+        for provider in include_str!("../tests/provider-ids").split_whitespace() {
+            let dir = root.join(provider);
+            fs::create_dir(&dir)?;
+            let mut p = profile("a", provider);
+            p.helper = Some(helper.clone());
+            p.dir = dir.clone();
+            p.keep_alive = true;
+            let fleet = Fleet {
+                agent: "matrix".into(),
+                profiles: vec![p],
+                pooling_approved: false,
+            };
+            if matches!(provider, "agentcore" | "railway" | "instabox") {
+                assert!(fleet.validate().is_err());
+                continue;
+            }
+            fleet.validate()?;
+            let file = dir.join("state.json");
+            let inventory = dir.join("inventory");
+            let claim = |op: &str, _: &str, _: &Profile| {
+                Ok(match op {
+                    "claim" => json!({"id":"ic-1"}),
+                    "ready" => json!({"jit":"fake"}),
+                    "status" => json!({"release":true}),
+                    "deleted" => json!({"release":true}),
+                    _ => panic!("unexpected operation"),
+                })
+            };
+            fleet.advance(&file, claim)?;
+            assert!(read::<Journal>(&file)?.active.unwrap().started);
+            fs::write(dir.join("fail"), "")?;
+            assert!(fleet.advance(&file, claim).is_err());
+            assert!(!read::<Journal>(&file)?.active.unwrap().deleted);
+            fs::remove_file(dir.join("fail"))?;
+            fs::write(
+                &inventory,
+                json!([{"id":format!("{provider}:guest")}]).to_string(),
+            )?;
+            assert!(fleet.advance(&file, claim).is_err());
+            assert!(read::<Journal>(&file)?.active.unwrap().deleted);
+            fs::write(&inventory, "[{}]")?;
+            assert!(fleet.advance(&file, claim).is_err());
+            fs::write(&inventory, "[]")?;
+            assert!(
+                fleet
+                    .advance(&file, |op, _, _| {
+                        assert_eq!(op, "deleted");
+                        anyhow::bail!("unreachable")
+                    })
+                    .is_err()
+            );
+            fleet.advance(&file, claim)?;
+            fleet.advance(&file, |_, _, _| panic!("daily limit bypassed"))?;
+            let state: Journal = read(&file)?;
+            assert!(state.active.is_none() && state.used["a"] == 1);
+            let calls = fs::read_to_string(dir.join("calls"))?;
+            assert_eq!(calls.lines().filter(|op| *op == "create").count(), 1);
+            assert_eq!(calls.lines().filter(|op| *op == "delete").count(), 2);
+            let lost = dir.join("lost.json");
+            fs::write(dir.join("lost"), "")?;
+            assert!(fleet.advance(&lost, claim).is_err());
+            let before = fs::read(dir.join("calls"))?;
+            assert!(
+                fleet
+                    .advance(&lost, |_, _, _| panic!("ambiguous create"))
+                    .is_err()
+            );
+            assert_eq!(fs::read(dir.join("calls"))?, before);
+            tested += 1;
+        }
+        assert_eq!(tested, 19);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

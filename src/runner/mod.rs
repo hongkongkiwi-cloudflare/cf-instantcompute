@@ -254,6 +254,11 @@ impl Budget {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
+    // Physical cleanup succeeded. Only the coordinator acknowledgement remains.
+    #[serde(default)]
+    cleaned_slot: Option<usize>,
+    #[serde(default)]
+    retiring: bool,
     #[serde(default)]
     assigned: u32,
     #[serde(default)]
@@ -626,6 +631,24 @@ impl Controller<'_> {
             .error_for_status()?
             .json()?)
     }
+    fn retire(&self, state: &mut State) -> Result<()> {
+        let id = state
+            .machine
+            .as_deref()
+            .context("missing retiring machine")?;
+        let retry = state.retiring;
+        state.retiring = true;
+        save(&self.journal, state)?;
+        if !retry || self.still_present(id)? {
+            self.delete(id)?;
+        }
+        state.retiring = false;
+        state.machine = None;
+        state.first_job = None;
+        state.runtime = None;
+        state.assigned = 0;
+        Ok(())
+    }
     fn step(&self, drain: bool) -> Result<bool> {
         let h = self.host;
         let mut state: State = read(&self.journal)?;
@@ -649,6 +672,10 @@ impl Controller<'_> {
             }),
             "restore original configuration to drain active jobs"
         );
+        ensure!(
+            !state.retiring || (!state.pending && state.machine.is_some() && state.jobs.len() <= 1),
+            "invalid retirement journal"
+        );
         if state.pending {
             let owner = state.owner.as_deref().context("missing ownership marker")?;
             let id = &state
@@ -663,49 +690,61 @@ impl Controller<'_> {
         }
         let remote = h.key_env.is_some();
         if state.jobs.is_empty()
-            && let Some(machine) = state.machine.as_ref()
-            && (drain
+            && state.machine.is_some()
+            && (state.retiring
+                || drain
                 || now() >= state.idle_until
                 || !h.shared.as_ref().is_some_and(|s| s.reusable(&state, now())))
         {
-            self.delete(machine)?;
-            state.machine = None;
-            state.first_job = None;
-            state.runtime = None;
-            state.assigned = 0;
+            self.retire(&mut state)?;
             state.binding = None;
             save(&self.journal, &state)?;
         }
+        ensure!(
+            state
+                .cleaned_slot
+                .is_none_or(|slot| state.jobs.contains_key(&slot)),
+            "cleanup marker has no matching job"
+        );
         for (&slot, job) in state.jobs.iter() {
-            if job.running
+            if state.cleaned_slot.is_some_and(|s| s != slot) {
+                continue;
+            }
+            let cleaned = state.cleaned_slot.is_some();
+            if !cleaned
+                && !state.retiring
+                && job.running
                 && now() < job.deadline
-                && self.call(slot, "status", &job.id)?["release"] == false
+                && !self.call(slot, "status", &job.id)?["release"]
+                    .as_bool()
+                    .context("invalid release decision")?
             {
                 continue;
             }
             let elapsed = now().saturating_sub(job.started_at);
             let released = job.running && job.started_at > 0 && now() < job.deadline;
             let warm = !drain
+                && !state.retiring
+                && (!remote || state.machine.is_some())
                 && job.running
                 && now() < job.deadline
                 && (h.idle_seconds > 0
                     || (remote && h.shared.as_ref().is_some_and(|s| s.mode.is_some())))
                 && h.shared.as_ref().is_some_and(|s| s.reusable(&state, now()));
-            if h.shared.is_some() && (!remote || state.jobs.len() > 1 || warm) {
+            if !cleaned && h.shared.is_some() && (!remote || state.jobs.len() > 1 || warm) {
                 self.remove_container(state.machine.as_deref(), &job.id)?;
             }
-            if state.jobs.len() == 1
-                && !warm
-                && let Some(id) = &state.machine
-            {
-                self.delete(id)?;
-                state.machine = None;
-                state.first_job = None;
-                state.runtime = None;
-                state.assigned = 0;
-                save(&self.journal, &state)?;
+            let job_id = job.id.clone();
+            if state.jobs.len() == 1 && !warm && state.machine.is_some() {
+                self.retire(&mut state)?;
             }
-            self.call(slot, "deleted", &job.id)?;
+            state.cleaned_slot = Some(slot);
+            save(&self.journal, &state)?;
+            ensure!(
+                self.call(slot, "deleted", &job_id)?["release"].is_boolean(),
+                "missing cleanup acknowledgement"
+            );
+            state.cleaned_slot = None;
             state.jobs.remove(&slot);
             if state.jobs.is_empty() {
                 if warm {
@@ -726,15 +765,8 @@ impl Controller<'_> {
             return Ok(state.jobs.is_empty());
         }
         self.admit(&mut state, binding)?;
-        if state.jobs.is_empty()
-            && now() >= state.idle_until
-            && let Some(id) = &state.machine
-        {
-            self.delete(id)?;
-            state.machine = None;
-            state.first_job = None;
-            state.runtime = None;
-            state.assigned = 0;
+        if state.jobs.is_empty() && now() >= state.idle_until && state.machine.is_some() {
+            self.retire(&mut state)?;
             state.binding = None;
             save(&self.journal, &state)?;
         }
@@ -1112,7 +1144,7 @@ mod tests {
                 ];
                 if !fail_cleanup {
                     replies.extend([
-                        json!({}),
+                        json!({"release":true}),
                         json!({"waiting":true}),
                         json!({"id":"ic-2"}),
                         json!({"exitCode":0}),
@@ -1355,6 +1387,7 @@ mod tests {
             assert!(hosts(v).is_err());
         }
     }
+    mod lifecycle;
     fn controller(host: &Host) -> Controller<'_> {
         Controller {
             admission: None,

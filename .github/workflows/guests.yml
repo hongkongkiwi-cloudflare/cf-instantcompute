@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', 'src/runner/ci.rs', 'bridge/ci-smoke', '.github/workflows/guests.yml']
+    paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', 'src/runner/ci.rs', 'bridge/ci-smoke', 'tests/engine-recovery', '.github/workflows/guests.yml']
 permissions:
   contents: read
 jobs:
@@ -42,3 +42,6 @@ jobs:
         run: |
           cargo build --locked --bin ic
           PATH="$PWD/target/debug:$PATH" bridge/ci-smoke podman
+      - if: runner.os == 'Linux'
+        name: Recover an orphan after killing the controller
+        run: PATH="$PWD/target/debug:$PATH" tests/engine-recovery
