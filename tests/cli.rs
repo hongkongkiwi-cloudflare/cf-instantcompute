@@ -199,3 +199,56 @@ fn vm_enrollment_requires_matching_cost_acceptance() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn local_only_rejects_remote_enrollment_and_manual_edits() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("ic-local-only-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("ci.json");
+    assert!(
+        ic().args(["init", "--local-only"])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let original = fs::read(&file).unwrap();
+    let out = ic()
+        .args([
+            "provider",
+            "add",
+            "instabox",
+            "--key-env",
+            "IB_TEST",
+            "--file",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("local-only"));
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let mut v: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    v["accounts"] = serde_json::json!([{"name":"remote","provider":"instabox","key_env":"IB_TEST","daily_limit":1,"pools":[{"name":"build","label":"instantcompute-linux-x64"}]}]);
+    fs::write(&file, v.to_string()).unwrap();
+    let out = ic()
+        .arg("runner")
+        .arg(&file)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("local-only"));
+    v["accounts"] = serde_json::json!([{"name":"host","provider":"docker","daily_limit":1,"pools":[{"name":"build","label":"instantcompute-shared-linux-x64","shared":{"slots":2,"image":format!("sha256:{}","a".repeat(64))}}]}]);
+    fs::write(&file, v.to_string()).unwrap();
+    fs::write(root.join("ci.host-build-0.runner-state.slot-0.json"), "{}").unwrap();
+    let out = ic().arg("report").arg(&file).output().unwrap();
+    assert!(out.status.success());
+    let row: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["slots"], 2);
+    assert_eq!(row["local_only"], true);
+    assert_eq!(row["ci_markers"], 1);
+    assert_eq!(row["slots_free"], 1);
+    fs::remove_dir_all(root).unwrap();
+}

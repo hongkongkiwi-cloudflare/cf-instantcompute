@@ -72,6 +72,9 @@ enum Cmd {
         agent: String,
         #[arg(long)]
         repository: Option<String>,
+        /// Reject cloud provider accounts in this runner configuration
+        #[arg(long)]
+        local_only: bool,
     },
     #[command(subcommand)]
     Provider(ProviderCmd),
@@ -510,8 +513,9 @@ fn main() -> Result<std::process::ExitCode> {
             file,
             agent,
             repository,
+            local_only,
         } => {
-            runner::init(file, agent, repository.as_deref())?;
+            runner::init(file, agent, repository.as_deref(), *local_only)?;
             0
         }
         Cmd::Provider(cmd) => {

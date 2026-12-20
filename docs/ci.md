@@ -5,11 +5,32 @@ Choose the entry point based on where the job waits.
 | Entry point | Who polls for work | What runs |
 | --- | --- | --- |
 | `ic serve` | The GitHub coordinator or standalone agent | GitHub JIT runners on configured pools |
+| `ic ci check` | No polling | Guest isolation checks and client versions |
+| `ic ci buildkite` | Buildkite agent | One trusted job |
+| `ic ci jenkins` | Inbound agent | Controller-managed session |
 | `ic ci run` | Your existing CI runner | One command inside an isolated Linux guest |
 | `ic ci gitlab` | GitLab Runner inside a fresh guest | At most one GitLab shell job |
 | `ic ci azure` | The Azure Pipelines agent inside a fresh guest | One Azure job |
 
-The three `ic ci` commands use local Apple container, Docker or Podman capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
+The `ic ci` commands use local Apple container, Docker or Podman capacity. They need no Cloudflare account. They do not consume GitHub webhooks, automatically scale remote VMs or install a persistent service. A native poller occupies a slot and consumes one local start even if no job arrives.
+
+## Test without CI accounts
+
+After building the local image below, choose a local engine and pin its image. These commands use one start for the combined check. They never register an agent or submit a pipeline.
+
+```sh
+ic init ci.local.json --local-only
+ic provider add auto --image ic-multi:local --daily-limit 5 --file ci.local.json
+ic ci --file ci.local.json check github gitlab azure
+ic status --runner ci.local.json
+ic inventory ci.local.json
+```
+
+The check runs version commands as UID 1000 and checks common engine socket paths and CI token variables. Use `check github` for the base image. Buildkite and Jenkins require your own image with their clients. A successful check covers local startup only.
+
+The local-only setting rejects remote providers on enrollment and config load. It applies to this native runner file only. Use a local engine endpoint. A remote Docker context, the separate bridge, standalone API commands and external pipeline actions have their own billing and access controls.
+
+Status includes physical slots, free slots and CI marker files. A marker reserves a slot until cleanup, including after an interruption. Free slots can still be blocked by daily limits, cooldowns or the service lock. Inspect inventory before remediation.
 
 ## Prepare a trusted host
 

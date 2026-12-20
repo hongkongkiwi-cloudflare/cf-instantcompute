@@ -14,6 +14,8 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 ## GitLab, Azure Pipelines and other CI systems
 
+To start without a cloud account, [check the runner clients locally](docs/ci.md#test-without-ci-accounts). Use `ic init --local-only` to restrict a native runner file to Apple container, Docker and Podman. The wizard enables this when you select a local engine.
+
 Use [the CI guide](docs/ci.md) to prepare a local host. From any trusted checkout, run a command in a fresh Linux guest. The exit code goes back to the calling pipeline.
 
 ```sh

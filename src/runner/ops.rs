@@ -119,6 +119,17 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         let blocked = cfg
             .daily_budget_cents
             .is_some_and(|n| h.start_cost_cents.unwrap_or(0) > n.saturating_sub(spent));
+        let slots = h.shared.as_ref().map_or(1, |s| s.slots);
+        let mut markers = 0;
+        if h.key_env.is_none() {
+            for i in 0..slots {
+                if p.with_extension(format!("slot-{i}.json")).try_exists()? {
+                    markers += 1;
+                }
+            }
+        }
+        let occupied = state.jobs.len() + markers;
+        let free = slots.saturating_sub(occupied);
         if prom {
             for (metric, value) in [
                 ("reservations_total", stats.reservations),
@@ -127,6 +138,8 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
                 ("estimated_cents_total", stats.estimated_cents),
                 ("boot_seconds_total", stats.boot_seconds),
                 ("jobs", state.jobs.len() as u64),
+                ("ci_markers", markers as u64),
+                ("slots_free", free as u64),
                 ("starts_remaining", remaining.into()),
                 ("backoff_seconds", retry),
                 ("pending_create", state.pending.into()),
@@ -138,7 +151,7 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         } else {
             println!(
                 "{}",
-                json!({"host":h.name,"provider":h.provider,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
+                json!({"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }
@@ -161,9 +174,12 @@ pub fn providers() {
         println!("{name:12} {mode:18} {platform}");
     }
 }
-pub fn init(path: &Path, agent: &str, repo: Option<&str>) -> Result<()> {
+pub fn init(path: &Path, agent: &str, repo: Option<&str>, local_only: bool) -> Result<()> {
     ensure!(safe_id(agent) && agent.len() <= 32, "invalid agent");
     let mut v = json!({"agent":agent,"accounts":[]});
+    if local_only {
+        v["local_only"] = json!(true);
+    }
     if let Some(r) = repo {
         v["repository"] = json!(r)
     }

@@ -2,8 +2,32 @@
 use super::*;
 use clap::Subcommand;
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum ClientKind {
+    Github,
+    Gitlab,
+    Azure,
+    Buildkite,
+    Jenkins,
+}
+impl ClientKind {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Github => "/opt/actions-runner/bin/Runner.Listener --version",
+            Self::Gitlab => "gitlab-runner --version",
+            Self::Azure => "/opt/azp/bin/Agent.Listener --version",
+            Self::Buildkite => "buildkite-agent --version",
+            Self::Jenkins => "java -jar /opt/jenkins/agent.jar -version",
+        }
+    }
+}
 #[derive(Subcommand)]
 pub enum Task {
+    /// Check isolation and client binaries in one local guest, without registering
+    Check {
+        #[arg(value_enum, default_value = "github")]
+        clients: Vec<ClientKind>,
+    },
     /// Run a command, optionally copying the committed tree from HEAD
     Run {
         #[arg(long)]
@@ -42,6 +66,7 @@ impl Task {
     fn probe(&self) -> &'static str {
         match self {
             Self::Run { .. } => "command -v tar",
+            Self::Check { .. } => "command -v sh",
             Self::Buildkite { .. } => "command -v buildkite-agent && command -v git",
             Self::Jenkins { .. } => "command -v java && test -r /opt/jenkins/agent.jar",
             Self::Gitlab { .. } => "command -v gitlab-runner && command -v bash",
@@ -52,7 +77,7 @@ impl Task {
     }
     fn credential(&self) -> Result<String> {
         let key = match self {
-            Self::Run { .. } => return Ok(String::new()),
+            Self::Run { .. } | Self::Check { .. } => return Ok(String::new()),
             Self::Buildkite { queue } => {
                 ensure!(safe_id(queue), "invalid Buildkite queue");
                 "IC_BUILDKITE_TOKEN"
@@ -121,6 +146,21 @@ impl Guest<'_> {
     }
     fn execute(&self, task: &Task, token: &str, client: &Client) -> Result<i32> {
         match task {
+            Task::Check{clients}=>{
+                let mut script=String::from(r#"set -eu
+test "$(id -u)" = 1000
+test ! -S /var/run/docker.sock
+test ! -S /run/podman/podman.sock
+test -z "${IC_FLEET_TOKEN-}${IC_ADMIN_TOKEN-}${IC_GITHUB_TOKEN-}${IC_GITLAB_TOKEN-}${IC_AZURE_PAT-}${IC_BUILDKITE_TOKEN-}${IC_JENKINS_SECRET-}"
+echo 'Guest checks passed'
+"#);
+                for client in clients {
+                    script.push_str(client.command());script.push('\n');
+                }
+                let status=self.exec(false).args(["sh","-c",&script]).stdin(Stdio::null()).status()?;
+                ensure!(status.success(),"guest or client check failed");
+                Ok(0)
+            }
             Task::Run { checkout, command } => {
                 if *checkout {
                     let mut archive = Command::new("git")

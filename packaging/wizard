@@ -11,8 +11,9 @@ provider=${provider:-auto}
 printf 'UTC daily start limit [1] '
 read -r limit
 case "$provider" in
-  auto|apple|docker|podman) set --;;
+  auto|apple|docker|podman) mode=--local-only; set --;;
   instabox|boat|e2b|daytona)
+    mode=
     printf 'Environment variable name for API key (never enter the key here) '
     read -r key
     set -- --key-env "$key"
@@ -29,9 +30,9 @@ cd "$d"
 file=$(mktemp -d ./init.XXXXXXXX)
 trap 'rm -rf "$file"' EXIT
 if [ -n "$repo" ]; then
-  ic init "$file/config.json" --agent "${agent:-builder}" --repository "$repo"
+  ic init "$file/config.json" ${mode:+"$mode"} --agent "${agent:-builder}" --repository "$repo"
 else
-  ic init "$file/config.json" --agent "${agent:-builder}"
+  ic init "$file/config.json" ${mode:+"$mode"} --agent "${agent:-builder}"
 fi
 ic provider add "$provider" --daily-limit "${limit:-1}" --file "$file/config.json" "$@"
 ic serve "$file/config.json" --check

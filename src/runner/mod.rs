@@ -25,6 +25,8 @@ struct Config {
     agent: String,
     #[serde(default)]
     pooling_approved: bool,
+    #[serde(default)]
+    local_only: bool,
     repository: Option<String>,
     daily_budget_cents: Option<u64>,
     accounts: Vec<Source>,
@@ -150,6 +152,15 @@ impl Config {
                     && !matches!(b, "." | "..")),
                 "expected owner/repository"
             )
+        }
+        if self.local_only {
+            ensure!(
+                self.accounts.iter().all(|a| matches!(
+                    a.provider.as_str(),
+                    "apple" | "docker" | "podman"
+                ) && a.key_env.is_none()),
+                "local-only configuration permits only Apple container, Docker and Podman"
+            );
         }
         let mut hosts = vec![];
         for (i, a) in self.accounts.iter().enumerate() {
