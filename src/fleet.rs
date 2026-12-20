@@ -15,6 +15,8 @@ struct Profile {
     label: String,
     daily_limit: u32,
     bootstrap: Option<PathBuf>,
+    #[serde(default)]
+    keep_alive: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,9 +52,14 @@ fn now() -> u64 {
 }
 impl Profile {
     fn invoke(&self, op: &str, id: &str, cmd: Option<&str>) -> Result<Value> {
-        let mut proc = Command::new("ic-panda")
-            .arg(&self.dir)
-            .args([&self.provider, op, id])
+        let mut helper = Command::new("ic-panda");
+        helper.arg(&self.dir).args([&self.provider, op, id]);
+        if op == "keep-alive" {
+            helper.arg("60");
+        }
+        let mut proc = helper
+            .env_remove("IC_ADMIN_TOKEN")
+            .env_remove("IC_GITHUB_TOKEN")
             .env_remove("IC_FLEET_TOKEN")
             .env_remove("IC_TOKEN")
             .env_remove("CLOUDFLARE_API_TOKEN")
@@ -69,6 +76,20 @@ impl Profile {
         let out = proc.wait_with_output()?;
         ensure!(out.status.success(), "{}: {op} failed", self.name);
         Ok(serde_json::from_slice(&out.stdout)?)
+    }
+    fn eligible(&self) -> Result<u64> {
+        if let Some(path) = &self.bootstrap {
+            ensure!(
+                path.is_file() && fs::read_to_string(path).is_ok(),
+                "bootstrap unavailable"
+            );
+        }
+        let minutes = self
+            .invoke("check", "", None)?
+            .as_u64()
+            .context("missing lifetime")?;
+        ensure!(minutes >= 60, "unattended lifetime under 60 minutes");
+        Ok(minutes)
     }
     fn exec(&self, id: &str, script: &str) -> Result<()> {
         let result = self.invoke("exec", id, Some(script))?;
@@ -163,11 +184,7 @@ impl Fleet {
             let i = (state.cursor + offset) % self.profiles.len();
             let p = &self.profiles[i];
             if state.used.get(&p.name).copied().unwrap_or(0) >= p.daily_limit
-                || p.invoke("check", "", None)
-                    .ok()
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0)
-                    < 60
+                || p.eligible().is_err()
             {
                 continue;
             }
@@ -196,6 +213,9 @@ impl Fleet {
                 .context("invalid provider response")?;
             state.active.as_mut().unwrap().native = Some(native.into());
             save(path, &state)?;
+            if p.keep_alive {
+                p.invoke("keep-alive", native, None)?;
+            }
             if let Some(bootstrap) = &p.bootstrap {
                 p.exec(native, &fs::read_to_string(bootstrap)?)?
             }
@@ -221,6 +241,79 @@ impl Fleet {
         }
         Ok(())
     }
+}
+fn summarize(p: &Profile, journal: &Journal, list: &Value) -> Result<Value> {
+    let rows = list.as_array().context("expected a machine list")?;
+    let active = journal.active.as_ref().filter(|job| job.account == p.name);
+    let status = match active {
+        None => "idle",
+        Some(j) if j.dir != p.dir || j.provider != p.provider => "profile_changed",
+        Some(j) => match &j.native {
+            None => "ambiguous_create",
+            Some(id) => {
+                let full = format!("{}:{id}", p.provider);
+                let found = rows.iter().any(|row| row["id"] == full);
+                match (j.deleted, found) {
+                    (true, true) => "still_visible",
+                    (true, false) => "deleted",
+                    (false, true) => "present",
+                    (false, false) => "missing",
+                }
+            }
+        },
+    };
+    let used = if journal.day == now() / 86400 {
+        journal.used.get(&p.name).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(
+        json!({"name":p.name,"provider":p.provider,"visible":rows.len(),"journal":status,"remaining":p.daily_limit.saturating_sub(used)}),
+    )
+}
+pub fn inventory(path: &Path) -> Result<()> {
+    let fleet: Fleet = serde_json::from_slice(&fs::read(path)?)?;
+    fleet.validate()?;
+    let journal: Journal = read(&path.with_extension("fleet-state.json"))?;
+    let mut ok = true;
+    if let Some(j) = &journal.active {
+        ensure!(
+            fleet.profiles.iter().any(|p| p.name == j.account),
+            "active profile missing from configuration"
+        );
+    }
+    for p in &fleet.profiles {
+        match p
+            .invoke("list", "", None)
+            .and_then(|v| summarize(p, &journal, &v))
+        {
+            Ok(report) => println!("{report}"),
+            Err(_) => {
+                ok = false;
+                println!(
+                    "{}",
+                    json!({"name":p.name,"provider":p.provider,"error":"inventory unavailable"})
+                );
+            }
+        }
+    }
+    ensure!(ok, "incomplete inventory");
+    Ok(())
+}
+pub fn check(path: &Path) -> Result<()> {
+    let fleet: Fleet = serde_json::from_slice(&fs::read(path)?)?;
+    fleet.validate()?;
+    let mut ok = true;
+    for p in &fleet.profiles {
+        let result = p.eligible();
+        ok &= result.is_ok();
+        println!(
+            "{}",
+            json!({"name":p.name,"provider":p.provider,"label":p.label,"daily_limit":p.daily_limit,"eligible":result.is_ok(),"max_unattended_minutes":result.as_ref().ok(),"error":result.err().map(|e|e.to_string())})
+        );
+    }
+    ensure!(ok, "one or more profiles unavailable");
+    Ok(())
 }
 pub fn run(path: &Path, origin: Option<&str>, client: &Client, once: bool) -> Result<()> {
     let fleet: Fleet = serde_json::from_slice(&fs::read(path)?)?;
@@ -255,7 +348,41 @@ mod tests {
             daily_limit: 1,
             label: "instantcompute-arm64".into(),
             bootstrap: None,
+            keep_alive: false,
         }
+    }
+    #[test]
+    fn inventory_requires_exact_identity() {
+        let p = profile("a", "docker");
+        let mut j = Journal {
+            active: Some(Active {
+                account: p.name.clone(),
+                provider: p.provider.clone(),
+                dir: p.dir.clone(),
+                id: "job".into(),
+                native: None,
+                deadline: 0,
+                started: false,
+                deleted: false,
+            }),
+            ..Default::default()
+        };
+        let list = json!([{"id":"docker:other","name":"job","detail":"private"}]);
+        assert_eq!(
+            summarize(&p, &j, &list).unwrap()["journal"],
+            "ambiguous_create"
+        );
+        j.active.as_mut().unwrap().native = Some("known".into());
+        let v = summarize(&p, &j, &list).unwrap();
+        assert_eq!(v["journal"], "missing");
+        assert!(!v.to_string().contains("private"));
+        let found = json!([{"id":"docker:known"}]);
+        assert_eq!(summarize(&p, &j, &found).unwrap()["journal"], "present");
+        j.active.as_mut().unwrap().deleted = true;
+        assert_eq!(
+            summarize(&p, &j, &found).unwrap()["journal"],
+            "still_visible"
+        );
     }
     #[test]
     fn single_and_multiple_profiles() {

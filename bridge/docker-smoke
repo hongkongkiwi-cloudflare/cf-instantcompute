@@ -5,11 +5,26 @@ name="pc-ic-$(openssl rand -hex 6)"
 trap 'rm -rf "$dir"' EXIT
 umask 077
 printf '%s' '{"app.pandacode.cloud/settings":"{\"providers\":{\"docker\":{\"image\":\"ubuntu:24.04\"}}}"}' >"$dir/secrets.json"
+ic-panda catalog | jq -e 'length == 22 and ([.[] | select(.keyLogin)] | length == 13) and all(.[] | select(.provider=="railway" or .provider=="colab"); .stop==false)'
+ic-panda "$dir" docker ready | jq -e .
+ic-panda "$dir" docker info | jq -e '.maxUnattendedMinutes >= 60 and .route=="fleet"'
+if ic-panda "$dir" railway stop ignored 2>"$dir/error"; then exit 1; fi
+grep -q 'no verified separate stop' "$dir/error"
+jq -n --arg dir "$dir" '{agent:"test",profiles:[{name:"local",dir:$dir,provider:"docker",label:"instantcompute",daily_limit:1}]}' >"$dir/fleet.json"
+ic fleet "$dir/fleet.json" --check | jq -e '.eligible'
 ic-panda "$dir" docker check
 ic-panda "$dir" docker create "$name"
 trap 'ic-panda "$dir" docker delete "$name"; rm -rf "$dir"' EXIT
+ic fleet "$dir/fleet.json" --inventory | jq -e ' .journal=="idle" and .visible>=1 '
+ic-panda "$dir" docker keep-alive "$name" 60
+ic-panda "$dir" docker stop "$name"
+ic-panda "$dir" docker start "$name"
 echo '"printf verified"' | ic-panda "$dir" docker exec "$name" | jq -e '.exitCode==0 and (.output|contains("verified"))'
 printf 'binary\000test\377' >"$dir/input"
+dd if=/dev/urandom bs=1024 count=300 >>"$dir/input" 2>/dev/null
 ic-panda "$dir" docker upload "$name" /tmp/ic-data <"$dir/input"
 ic-panda "$dir" docker download "$name" /tmp/ic-data >"$dir/output"
 cmp "$dir/input" "$dir/output"
+
+ic-panda "$dir" docker download "$name" /tmp/ic-data 131072 >"$dir/part"
+tail -c +131073 "$dir/input" | cmp - "$dir/part"

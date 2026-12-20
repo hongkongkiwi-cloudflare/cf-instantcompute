@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fetch one public release and verify its archive before installing the executable.
 set -eu
-version=${1:-v0.2.2}
+version=${1:-v0.2.3}
 case "$version" in v[0-9]* ) ;; *) exit 2;; esac
 case "$version" in *[!v0-9.]*) exit 2;; esac
 case "$(uname -s)" in Darwin) os=macos;; Linux) os=linux;; *) exit 2;; esac

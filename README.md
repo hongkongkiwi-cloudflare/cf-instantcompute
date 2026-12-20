@@ -8,7 +8,7 @@
 
 Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489 starts, one more test job fits. At 490, the Action sends the job to `ubuntu-latest`. The CLI leaves an existing machine where it is, so you can still inspect it, download artifacts or delete it.
 
-**Status** · Apple container has run live private GitHub jobs through the coordinator. Docker has run them in standalone and coordinated mode. Remote providers are experimental. GitHub-hosted runners remain available through the routing Action.
+**Status** · Apple container has run live private GitHub jobs through the coordinator. Docker has run them in standalone and coordinated mode. Rootless Podman passed a two-guest isolation test. Windows x64 and macOS ARM64 passed runner bootstrap tests on GitHub-hosted VMs. Remote provider provisioning is experimental. GitHub-hosted runners remain available through the routing Action.
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
@@ -37,7 +37,7 @@ The coordinator receives a signed job event, checks capacity, registers a one-jo
 
 For local Linux jobs, [build or import the guest image](docs/operations.md#choose-a-local-engine) and run `ic provider add auto` after `ic init`. It checks Apple container on Apple silicon, Docker and Podman in order, then saves the selected engine and image digest. Apple runs Linux ARM64 guests. Native macOS jobs need a macOS runner.
 
-Use [a local fleet](docs/fleet.md) for one Docker host, several authorized profiles or mixed providers. The optional helper exposes PandaCode’s 22-provider catalog. Support ranges from lifecycle operations to ephemeral CI. The generated helper is separate from InstantCompute. **This is a fork of PandaCode** (the optional helper). [PandaCode upstream](https://github.com/aicodeking/pandacode).
+Use [a local fleet](docs/fleet.md) for one Docker host, several authorized profiles or mixed providers. The optional helper exposes PandaCode’s 22-provider catalog. Use `ic-panda catalog` to see available routes, `ic fleet FILE --check` to check profiles and `ic fleet FILE --inventory` to compare visible capacity with the local journal. Support ranges from lifecycle operations to ephemeral CI. The generated helper is separate from InstantCompute. **This is a fork of PandaCode** (the optional helper). [PandaCode upstream](https://github.com/aicodeking/pandacode).
 
 Use `ic setup --wrangler-config worker/wrangler.toml` for a deployment preview. Add `--pulumi-dir PATH` for an already configured independent infrastructure stack. Add `--apply` to approve both changes. Wrangler owns the Worker and Durable Object. Pulumi runs first after a successful dry run. Changes are not transactional. Configure credentials separately through [Cloudflare setup](docs/cloudflare.md) and [GitHub registration](docs/runners.md).
 

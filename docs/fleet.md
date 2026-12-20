@@ -24,10 +24,23 @@ jq -n '{"app.pandacode.cloud/settings":({providers:{docker:{image:"ic-pilot:2.33
 jq -n --arg dir "$dir" '{agent:"local-one",profiles:[
   {name:"docker-one",provider:"docker",dir:$dir,label:"instantcompute-arm64",daily_limit:5}
 ]}' > pilot.local.json
+ic fleet pilot.local.json --check
+ic fleet pilot.local.json --inventory
 ic fleet pilot.local.json
 ```
 
 The poller handles one job at a time. `--once` processes one step and can create a machine. Keep the process running through completion. After a crash restart with the same file, agent identifier and journal. The journal records the provider and machine ID before bootstrap. A lost create response freezes that slot until you inspect the provider and reconcile the journal. Never delete a live journal to force retries. A stopped host cannot clean up until it restarts. Set provider-side lifetime limits as well.
+
+## Inspect a fleet before launching work
+
+- `ic-panda catalog` lists all provider IDs, the routing path, whether a separate stop operation is allowed and whether the adapter supports key login. It needs no credentials.
+- `ic-panda PROFILE_DIR PROVIDER ready` checks local adapter configuration. `info` reports persistence and unattended runtime for sandbox adapters.
+- `ic fleet FILE --check` checks bootstrap readability, adapter configuration and the one-hour minimum for every profile. It prints JSON lines and exits unsuccessfully if any profile fails. It needs no coordinator credentials. This cannot prove API permissions, image compatibility, available quota or pricing.
+- `ic fleet FILE --inventory` queries provider lists and compares the active journal entry by exact provider ID. It reports the visible count, journal status and remaining local starts. Lists can include unrelated resources or omit resources outside the current scope. A missing ID or an ambiguous create needs operator investigation. The report never deletes machines or resets reservations. Both inspection modes work without starting the poller.
+
+For adapters marked `keyLogin`, create a dedicated directory with mode 0700. Pipe a JSON object containing `key` and optional provider-specific `options` directly from a secret manager into `ic-panda PROFILE_DIR PROVIDER connect`. The helper validates the connection and stores credentials in the profile's private secrets file. Keep that directory out of version control and logs. `disconnect --yes` removes the configured connection. Drain jobs first. Other providers use their own credential setup.
+
+Set `"keep_alive": true` on a profile to request 60 minutes of unattended runtime before bootstrapping each new machine. This is off by default because it can extend billing or disable auto-stop. Set independent lifetime limits at the provider. The bridge blocks `stop` on providers without a reviewed separate stop operation, including Railway and Colab. Review storage and billing semantics before using power operations.
 
 ## Multiple accounts and providers
 

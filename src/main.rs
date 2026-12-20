@@ -98,6 +98,12 @@ enum Cmd {
     /// Poll for fallback CI work using a local provider fleet
     Fleet {
         profiles: PathBuf,
+        /// Query visible machine counts and compare against the local journal
+        #[arg(long,conflicts_with_all=["once","check"])]
+        inventory: bool,
+        /// Validate profiles and report local adapter eligibility without claiming a job
+        #[arg(long, conflicts_with = "once")]
+        check: bool,
         #[arg(long)]
         once: bool,
     },
@@ -449,8 +455,19 @@ fn main() -> Result<std::process::ExitCode> {
             runner::run(config, cli.coordinator.as_deref(), *check, *drain)?;
             0
         }
-        Cmd::Fleet { profiles, once } => {
-            fleet::run(profiles, cli.coordinator.as_deref(), &c, *once)?;
+        Cmd::Fleet {
+            profiles,
+            inventory,
+            once,
+            check,
+        } => {
+            if *check {
+                fleet::check(profiles)?;
+            } else if *inventory {
+                fleet::inventory(profiles)?;
+            } else {
+                fleet::run(profiles, cli.coordinator.as_deref(), &c, *once)?;
+            }
             0
         }
         Cmd::Github(cmd) => {

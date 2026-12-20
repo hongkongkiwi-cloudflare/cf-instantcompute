@@ -1,11 +1,43 @@
 // Compiled inside an isolated PandaCode source snapshot, never in the Worker.
 use crate::cloud::{self, sandbox};
 use serde_json::{json, Value};
+fn can_stop(p: &str) -> bool {
+    matches!(
+        p,
+        "docker"
+            | "aws"
+            | "gcloud"
+            | "boat"
+            | "daytona"
+            | "runpod"
+            | "digitalocean"
+            | "vultr"
+            | "hetzner"
+            | "runloop"
+            | "codesandbox"
+            | "freestyle"
+            | "instabox"
+    )
+}
+fn catalog(p: &str) -> Value {
+    json!({"provider":p,"keyLogin":sandbox::KEYED.contains(&p),"stop":can_stop(p),
+        "route":match p{"railway"|"agentcore"=>"lifecycle","instabox"=>"native",_=>"fleet"}})
+}
 pub fn run() -> crate::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 1 || args[1] == "providers" {
         eprintln!("This is a fork of PandaCode https://github.com/aicodeking/pandacode");
         println!("{}", json!(sandbox::AGENT_PROVIDERS));
+        return Ok(());
+    }
+    if args[1] == "catalog" {
+        println!(
+            "{}",
+            json!(sandbox::AGENT_PROVIDERS
+                .iter()
+                .map(|(p, _)| catalog(p))
+                .collect::<Vec<_>>())
+        );
         return Ok(());
     }
     if args.len() < 4 {
@@ -19,6 +51,67 @@ pub fn run() -> crate::Result<()> {
     let p = args[2].as_str();
     let op = args[3].as_str();
     let id = args.get(4).map(String::as_str).unwrap_or("");
+    if !sandbox::AGENT_PROVIDERS.iter().any(|(name, _)| *name == p) {
+        return Err("unknown provider".into());
+    }
+    if op == "stop" && !can_stop(p) {
+        return Err("no verified separate stop operation for this provider".into());
+    }
+    if op == "ready" {
+        println!("{}", sandbox::ready(p));
+        return Ok(());
+    }
+    if matches!(op, "connect" | "disconnect") {
+        if !sandbox::KEYED.contains(&p) {
+            return Err("configure this provider with its own settings".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if dir
+                .metadata()
+                .map_err(|_| "cannot inspect profile")?
+                .permissions()
+                .mode()
+                & 0o077
+                != 0
+            {
+                return Err("profile directory must be private".into());
+            }
+        }
+        if op == "connect" {
+            use std::io::Read;
+            let input: Value = serde_json::from_reader(std::io::stdin().take(65537))
+                .map_err(|_| "expected key and options JSON on stdin")?;
+            let key = input["key"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("missing key")?;
+            let options = input.get("options").cloned().unwrap_or_else(|| json!({}));
+            if !options.is_object() {
+                return Err("expected options object".into());
+            }
+            sandbox::connect(p, key, &options).map_err(|_| "provider connection failed")?;
+        } else {
+            if id != "--yes" {
+                return Err("disconnect requires --yes".into());
+            }
+            sandbox::disconnect(p).map_err(|_| "disconnect failed")?;
+        }
+        println!("true");
+        return Ok(());
+    }
+    if op == "info" {
+        let mut v = catalog(p);
+        if !matches!(p, "agentcore" | "railway") {
+            let api = sandbox::connected(p)?;
+            let info = api.info();
+            v["persistent"] = json!(info.persistent);
+            v["maxUnattendedMinutes"] = json!(info.max_unattended_minutes);
+        }
+        println!("{v}");
+        return Ok(());
+    }
     if !matches!(op, "list" | "check") && !cloud::valid_native(id) {
         return Err("invalid name or ID".into());
     }
@@ -77,7 +170,22 @@ pub fn run() -> crate::Result<()> {
                         Some(s) => s.parse().map_err(|_| "invalid offset")?,
                         None => 0,
                     };
-                    let data = api.download(id, path, offset, 1024 * 1024)?;
+                    if offset > i64::MAX as u64 - 1024 * 1024 {
+                        return Err("invalid offset".into());
+                    }
+                    let mut data = Vec::new();
+                    for _ in 0..8 {
+                        let chunk =
+                            api.download(id, path, offset + data.len() as u64, 128 * 1024)?;
+                        let n = chunk.len();
+                        if n > 128 * 1024 {
+                            return Err("invalid provider chunk".into());
+                        }
+                        data.extend(chunk);
+                        if n < 128 * 1024 {
+                            break;
+                        }
+                    }
                     std::io::stdout()
                         .write_all(&data)
                         .map_err(|e| e.to_string())?;
