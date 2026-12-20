@@ -28,3 +28,8 @@ groups:
       - alert: InstantComputeProviderBackoff
         expr: instantcompute_backoff_seconds > 120
         labels: {severity: warning}
+      - alert: InstantComputeStartWindowExhausted
+        expr: instantcompute_window_remaining == 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Runner {{ $labels.host }} reached its {{ $labels.seconds }} second limit"

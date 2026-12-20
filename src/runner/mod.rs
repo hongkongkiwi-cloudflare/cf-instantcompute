@@ -16,8 +16,9 @@ mod inventory;
 mod local;
 pub use inventory::inventory;
 mod ops;
+pub mod quotas;
 mod sandbox;
-pub use ops::{add, init, providers, report, simulate};
+pub use ops::{add, init, providers, report, set_limits, simulate};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,14 +35,21 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
+    quota_scope: Option<String>,
+    quota_token_env: Option<String>,
     name: String,
     provider: String,
     snapshot: Option<String>,
     key_env: Option<String>,
-    daily_limit: u32,
+    daily_limit: Option<u32>,
+    #[serde(default)]
+    start_limits: StartLimits,
     #[serde(default)]
     reserve: u32,
     pools: Vec<Spec>,
+}
+fn empty_limits(l: &StartLimits) -> bool {
+    l.0.is_empty()
 }
 fn one() -> usize {
     1
@@ -84,7 +92,9 @@ struct Host {
     name: String,
     account: String,
     label: String,
-    daily_limit: u32,
+    daily_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "empty_limits")]
+    start_limits: StartLimits,
     key_env: Option<String>,
     reserve: u32,
     #[serde(default)]
@@ -103,6 +113,28 @@ struct Shared {
 struct Budget {
     day: u64,
     used: u32,
+    #[serde(default)]
+    starts: Vec<u64>,
+}
+impl Budget {
+    fn rollover(&mut self, t: u64) -> Result<()> {
+        ensure!(self.day <= t / 86400, "budget clock moved backwards");
+        if self.day != t / 86400 {
+            self.day = t / 86400;
+            self.used = 0;
+        }
+        Ok(())
+    }
+    fn reserve(&mut self, h: &Host, t: u64) -> Result<()> {
+        self.rollover(t)?;
+        ensure!(
+            h.daily_limit.is_none_or(|n| self.used < n) && h.start_limits.allows(&self.starts, t),
+            "start quota unavailable"
+        );
+        self.used = self.used.saturating_add(1);
+        h.start_limits.record(&mut self.starts, t);
+        Ok(())
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -165,7 +197,10 @@ impl Config {
         let mut hosts = vec![];
         for (i, a) in self.accounts.iter().enumerate() {
             ensure!(
-                safe_id(&a.name) && a.name.len() <= 24 && a.daily_limit > 0 && !a.pools.is_empty(),
+                safe_id(&a.name)
+                    && a.name.len() <= 24
+                    && a.start_limits.valid()
+                    && !a.pools.is_empty(),
                 "invalid account or missing pools"
             );
             ensure!(
@@ -256,6 +291,7 @@ impl Config {
                         key_env: a.key_env.clone(),
                         reserve: a.reserve,
                         daily_limit: a.daily_limit,
+                        start_limits: a.start_limits.clone(),
                         label: p.label.clone(),
                         shared: p.shared.clone(),
                         accept_24h_minimum: p.accept_24h_minimum,
@@ -354,7 +390,7 @@ impl Host {
             return (self.shared.is_some() && self.key_env.is_some() && time < state.born + 3500)
                 .then_some(Placement::ReuseVm);
         }
-        if used >= self.daily_limit {
+        if self.daily_limit.is_some_and(|limit| used >= limit) {
             return None;
         }
         Some(if self.key_env.is_some() {
@@ -402,7 +438,17 @@ impl Controller<'_> {
             self.direct.map(|d| &d.repo)
         ]);
         ensure!(
-            state.binding.as_ref().is_none_or(|v| *v == binding),
+            state.binding.as_ref().is_none_or(|v| {
+                let mut old = v.clone();
+                let mut new = binding.clone();
+                for b in [&mut old, &mut new] {
+                    if let Some(host) = b.get_mut(2).and_then(Value::as_object_mut) {
+                        host.remove("start_limits");
+                        host.remove("daily_limit");
+                    }
+                }
+                old == new
+            }),
             "restore original configuration to drain active jobs"
         );
         if state.pending {
@@ -482,12 +528,13 @@ impl Controller<'_> {
         let guard = lock(&self.budget)?;
         let mut budget: Budget = read(&self.budget)?;
         let day = now() / 86400;
-        if day != budget.day {
-            budget = Budget { day, used: 0 }
-        }
+        budget.rollover(now())?;
         let Some(placement) = h.placement(&state, budget.used, waiting, now()) else {
             return Ok(false);
         };
+        if placement != Placement::ReuseVm && !h.start_limits.allows(&budget.starts, now()) {
+            return Ok(false);
+        }
         let create = placement == Placement::StartVm;
         if self.prefer_peer(&state)? {
             return Ok(false);
@@ -539,7 +586,7 @@ impl Controller<'_> {
             state.owner = Some(format!("{:032x}", u128::from_le_bytes(bytes)));
         }
         if placement != Placement::ReuseVm {
-            budget.used += 1;
+            budget.reserve(h, now())?;
             save(&self.budget, &budget)?
         }
         save(&self.journal, &state)?;
@@ -699,7 +746,7 @@ mod tests {
         let dedicated = &hosts[0];
         let shared = &hosts[2];
         let mut state = State::default();
-        let mut used = shared.daily_limit - 1;
+        let mut used = shared.daily_limit.unwrap() - 1;
         assert_eq!(shared.placement(&state, used, false, 100), None);
         for slot in 0..4 {
             let plan = shared.placement(&state, used, true, 100);
@@ -724,7 +771,7 @@ mod tests {
                 None
             );
         }
-        assert_eq!(used, shared.daily_limit);
+        assert_eq!(used, shared.daily_limit.unwrap());
         assert_eq!(shared.placement(&state, used, true, 200), None);
         state.jobs.remove(&2);
         assert_eq!(

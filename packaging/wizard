@@ -8,7 +8,7 @@ read -r repo
 printf 'Source [auto, apple, docker, podman, instabox, boat, e2b, daytona] '
 read -r provider
 provider=${provider:-auto}
-printf 'UTC daily start limit [1] '
+printf 'UTC daily start limit [blank for none] '
 read -r limit
 case "$provider" in
   auto|apple|docker|podman) mode=--local-only; set --;;
@@ -34,7 +34,8 @@ if [ -n "$repo" ]; then
 else
   ic init "$file/config.json" ${mode:+"$mode"} --agent "${agent:-builder}"
 fi
-ic provider add "$provider" --daily-limit "${limit:-1}" --file "$file/config.json" "$@"
+if [ -n "$limit" ]; then set -- "$@" --daily-limit "$limit"; fi
+ic provider add "$provider" --file "$file/config.json" "$@"
 ic serve "$file/config.json" --check
 ln "$file/config.json" runner.local.json
 printf 'Saved %s/runner.local.json. Set service credentials before starting ic serve in this directory.\n' "$d"

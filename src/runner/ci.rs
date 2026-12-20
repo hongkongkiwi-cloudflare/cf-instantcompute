@@ -287,6 +287,7 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
     let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
     let hosts = cfg.hosts()?;
     let token = task.credential()?;
+    let mut capped = vec![];
     for h in hosts
         .iter()
         .filter(|h| h.key_env.is_none() && label.is_none_or(|l| l == h.label))
@@ -349,10 +350,11 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
             let _lock = lock(&c.budget)?;
             let day = now() / 86400;
             let mut b: Budget = read(&c.budget)?;
-            if b.day != day {
-                b = Budget { day, used: 0 }
-            }
-            if b.used >= h.daily_limit {
+            b.rollover(now())?;
+            if h.daily_limit.is_some_and(|limit| b.used >= limit)
+                || !h.start_limits.allows(&b.starts, now())
+            {
+                capped.push(h.account.as_str());
                 continue;
             }
             if let Some(limit) = cfg.daily_budget_cents {
@@ -367,7 +369,7 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
                 *total += cost;
                 save(&spend, &totals)?;
             }
-            b.used += 1;
+            b.reserve(h, now())?;
             save(&c.budget, &b)?;
             c.record("reserved", 0)?;
         }
@@ -388,6 +390,12 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
         fs::remove_file(&marker)?;
         return result;
     }
+    ensure!(
+        capped.is_empty(),
+        "start quota reached for {}. See ic quotas {}",
+        capped.join(", "),
+        path.display()
+    );
     anyhow::bail!("no available local slot with matching label, image and budget")
 }
 

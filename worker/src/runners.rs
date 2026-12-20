@@ -291,14 +291,33 @@ kill -0 "$pid""#;
     pub(super) async fn report(&self, pool: &Pool) -> Result<Response> {
         let mut accounts = vec![];
         for a in &pool.accounts {
-            let cap = api(&self.env, a, "usage", Method::Get, None, None)
+            let raw = api(&self.env, a, "usage", Method::Get, None, None)
                 .await
                 .ok()
-                .and_then(|v| a.provider.capacity(&v));
-            accounts.push(json!({"name":a.name,"capacity":cap,"reserve":a.reserve}));
+                .unwrap_or(Value::Null);
+            let cap = a.provider.capacity(&raw);
+            accounts.push(json!({"name":a.name,"capacity":cap,"reserve":a.reserve,"tier":raw["org"]["tier"],"cost":raw["cost"],"limits":raw["limits"],"machines":raw["machines"],"snapshots":raw["snapshots"]}));
         }
         let jobs: Jobs = self.state.storage().get("jobs").await?.unwrap_or_default();
-        let spend: Option<Value> = self.state.storage().get("fleet_spend").await?;
+        let mut spend: Value = self
+            .state
+            .storage()
+            .get("fleet_spend")
+            .await?
+            .unwrap_or(Value::Null);
+        let log = spend
+            .as_object_mut()
+            .and_then(|m| m.remove("timestamps"))
+            .unwrap_or(json!([]));
+        let windows = if let Ok(raw) = self.env.var("FLEET_START_LIMITS") {
+            let limits: StartLimits = serde_json::from_str(&raw.to_string())?;
+            limits.status(&serde_json::from_value::<Vec<u64>>(log)?, now())
+        } else {
+            vec![]
+        };
+        if spend.get("day").is_none() {
+            spend = Value::Null;
+        }
         let limit = self
             .env
             .var("FLEET_BUDGET")
@@ -308,7 +327,7 @@ kill -0 "$pid""#;
         let paused = self.paused().await?;
         let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
-            &json!({"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)

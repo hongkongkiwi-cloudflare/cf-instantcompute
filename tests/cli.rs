@@ -195,7 +195,7 @@ fn vm_enrollment_requires_matching_cost_acceptance() {
         assert!(result.status.success());
         let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(row["label"], format!("instantcompute-{platform}"));
-        assert_eq!(row["starts_remaining"], 1);
+        assert!(row["starts_remaining"].is_null());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -250,5 +250,57 @@ fn local_only_rejects_remote_enrollment_and_manual_edits() {
     assert_eq!(row["local_only"], true);
     assert_eq!(row["ci_markers"], 1);
     assert_eq!(row["slots_free"], 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn optional_windows_are_merged_and_can_be_cleared() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("ic-windows-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let f = root.join("pool.json");
+    assert!(ic().arg("init").arg(&f).status().unwrap().success());
+    assert!(
+        ic().args([
+            "provider",
+            "add",
+            "instabox",
+            "--key-env",
+            "IB_TEST",
+            "--per-minute",
+            "2",
+            "--window",
+            "900=6",
+            "--file"
+        ])
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success()
+    );
+    let update = |args: &[&str]| {
+        ic().args(["provider", "limits", "instabox", "--file"])
+            .arg(&f)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let report = || {
+        let out = ic().arg("report").arg(&f).output().unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert!(report()["daily_limit"].is_null());
+    assert!(update(&["--per-hour", "9", "--per-day", "0"]));
+    let row = report();
+    assert_eq!(row["starts_remaining"], 0);
+    assert_eq!(row["start_windows"].as_array().unwrap().len(), 3);
+    assert!(!update(&["--window", "0=9"]));
+    assert_eq!(report(), row);
+    assert!(update(&["--clear"]));
+    assert!(report()["starts_remaining"].is_null());
+    assert_eq!(report()["start_windows"], serde_json::json!([]));
     fs::remove_dir_all(root).unwrap();
 }

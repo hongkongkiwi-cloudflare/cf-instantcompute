@@ -46,6 +46,7 @@ const mf = new Miniflare({
     WORKSPACE: "mock",
     IC_TOKEN: "fake",
     ADMIN_TOKEN: "x".repeat(32),
+    FLEET_START_LIMITS: JSON.stringify({"3600":6}),
     FLEET_BUDGET: JSON.stringify({daily_cents:60,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
     FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
@@ -193,6 +194,8 @@ async function main() {
   assert.equal(await (await preview(oidc("https://ic"))).json(),null);
   assert.equal((await (await control("resume")).json()).paused,false);
   const report=await (await api("admin","x".repeat(32))).json();
+  assert.equal(report.start_windows[0].remaining,0);
+  assert.equal(report.spend.timestamps,undefined);
   assert.equal(report.jobs.find(x=>x.id==="ic-124").phase,"done");
   assert(!JSON.stringify(report).includes("mock-config"));
 }

@@ -81,15 +81,35 @@ impl Scheduler {
         if self.paused().await? {
             return Ok(false);
         }
-        let Ok(raw) = self.env.var("FLEET_BUDGET") else {
+        let raw = self.env.var("FLEET_BUDGET").ok();
+        let rates = self.env.var("FLEET_START_LIMITS").ok();
+        if raw.is_none() && rates.is_none() {
             return Ok(true);
-        };
-        let policy: Value = serde_json::from_str(&raw.to_string())?;
+        }
         let store = self.state.storage();
         let ledger: Value = store.get("fleet_spend").await?.unwrap_or(Value::Null);
-        let Some(next) = debit(&policy, &ledger, label, now() / 86400) else {
-            return Ok(false);
+        let t = now();
+        let mut next = if let Some(raw) = raw {
+            let policy: Value = serde_json::from_str(&raw.to_string())?;
+            let Some(next) = debit(&policy, &ledger, label, t / 86400) else {
+                return Ok(false);
+            };
+            next
+        } else {
+            ledger.clone()
         };
+        if let Some(rates) = rates {
+            let limits: StartLimits = serde_json::from_str(&rates.to_string())?;
+            let mut log: Vec<u64> = match ledger.get("timestamps") {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => vec![],
+            };
+            if !limits.allows(&log, t) {
+                return Ok(false);
+            }
+            limits.record(&mut log, t);
+            next["timestamps"] = json!(log);
+        }
         if !preview {
             store.put("fleet_spend", next).await?;
         }

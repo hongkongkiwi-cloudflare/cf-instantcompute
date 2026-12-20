@@ -89,6 +89,9 @@ impl Controller<'_> {
                     .with_file_name(format!("{prefix}{}.runner-budget.json", h.account))
             };
             let b: Budget = read(&budget)?;
+            if other.machine.is_none() && !h.start_limits.allows(&b.starts, now()) {
+                continue;
+            }
             if h.placement(
                 &other,
                 if b.day == now() / 86400 { b.used } else { 0 },
@@ -112,7 +115,8 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         let b: Budget = read(&path.with_extension(format!("{}.runner-budget.json", h.account)))?;
         let day = now() / 86400;
         let used = if b.day == day { b.used } else { 0 };
-        let remaining = h.daily_limit.saturating_sub(used);
+        let remaining = h.daily_limit.map(|n| n.saturating_sub(used));
+        let windows = h.start_limits.status(&b.starts, now());
         let retry = stats.retry_at.saturating_sub(now());
         let totals: BTreeMap<u64, u64> = read(&path.with_extension("runner-spend.json"))?;
         let spent = totals.get(&day).copied().unwrap_or(0);
@@ -131,6 +135,18 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         let occupied = state.jobs.len() + markers;
         let free = slots.saturating_sub(occupied);
         if prom {
+            if let Some(n) = remaining {
+                println!(
+                    r#"instantcompute_starts_remaining{{host="{}"}} {n}"#,
+                    h.name
+                )
+            }
+            for w in &windows {
+                println!(
+                    r#"instantcompute_window_remaining{{host="{}",seconds="{}"}} {}"#,
+                    h.name, w.seconds, w.remaining
+                )
+            }
             for (metric, value) in [
                 ("reservations_total", stats.reservations),
                 ("errors_total", stats.errors),
@@ -140,7 +156,6 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
                 ("jobs", state.jobs.len() as u64),
                 ("ci_markers", markers as u64),
                 ("slots_free", free as u64),
-                ("starts_remaining", remaining.into()),
                 ("backoff_seconds", retry),
                 ("pending_create", state.pending.into()),
                 ("spending_blocked", blocked.into()),
@@ -151,7 +166,7 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         } else {
             println!(
                 "{}",
-                json!({"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
+                json!({"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }
@@ -191,18 +206,37 @@ pub fn init(path: &Path, agent: &str, repo: Option<&str>, local_only: bool) -> R
     println!("Add a source with ic provider add");
     Ok(())
 }
+pub fn set_limits(path: &Path, name: &str, clear: bool, limits: &LimitArgs) -> Result<()> {
+    let _guard = lock(path)?;
+    let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let account = v["accounts"]
+        .as_array_mut()
+        .context("missing accounts")?
+        .iter_mut()
+        .find(|a| a["name"] == name)
+        .context("unknown account")?;
+    if clear {
+        let map = account.as_object_mut().context("invalid account")?;
+        map.remove("daily_limit");
+        map.remove("start_limits");
+    }
+    limits.apply(account)?;
+    serde_json::from_value::<Config>(v.clone())?.hosts()?;
+    save(path, &v)
+}
 pub fn add(
     path: &Path,
     provider: &str,
     name: &str,
     key: Option<&str>,
     snapshot: Option<&str>,
-    limit: u32,
+    limits: &LimitArgs,
     (platform, windows, mac): (Option<&str>, bool, bool),
 ) -> Result<()> {
     let _guard = lock(path)?;
     let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
-    let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"daily_limit":limit,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
+    let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
+    limits.apply(&mut account)?;
     if let Some(platform) = platform {
         ensure!(provider == "instabox", "guest platform requires InstaBox");
         account["pools"][0] = json!({"name":"default","label":format!("instantcompute-{platform}"),"accept_windows_license":windows,"accept_24h_minimum":mac});
@@ -250,9 +284,17 @@ pub fn simulate(path: &Path, label: &str, jobs: u32) -> Result<()> {
             .saturating_sub(cost)
             .checked_div(unit)
             .unwrap_or(u64::MAX);
+        let cap = h
+            .start_limits
+            .0
+            .values()
+            .copied()
+            .chain(h.daily_limit)
+            .min()
+            .unwrap_or(u32::MAX);
         let count = remaining.min(slots).min(if h.key_env.is_none() {
-            h.daily_limit - *starts
-        } else if *starts < h.daily_limit {
+            cap.saturating_sub(*starts)
+        } else if *starts < cap {
             slots
         } else {
             0

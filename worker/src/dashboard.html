@@ -8,8 +8,8 @@ body{margin:auto;max-width:1080px;background:#0c1924;color:#ebf3f8;font:16px sys
 <header><strong id="summary"></strong><button id="toggle">Pause admissions</button></header>
 <p id="budget"></p><label><input id="auto" type="checkbox"> Refresh every 30 seconds</label>
 <h2>Daily runner reservations</h2><section id="history"></section>
-<h2>Provider capacity</h2><section><table><thead><tr><th>Workspace<th>Health<th>Daily usage<th>Remaining<th>Reserve<th>Next start (USD)<th>Extra starts</thead><tbody></tbody></table></section>
-<h2>Recent runner jobs</h2><section><table><thead><tr><th>Queued<th>Runner<th>Repository<th>Size<th>Account<th>Phase<th>Result</thead><tbody></tbody></table></section></main>
+<section id="windows"></section><h2>Provider capacity</h2><section><table><thead><tr><th>Workspace<th>Health<th>Daily usage<th>Remaining<th>Reserve<th>Next start (USD)<th>Extra starts</thead><tbody></tbody></table></section>
+<section id="details"></section><h2>Recent runner jobs</h2><section><table><thead><tr><th>Queued<th>Runner<th>Repository<th>Size<th>Account<th>Phase<th>Result</thead><tbody></tbody></table></section></main>
 <script>
 const q=s=>document.querySelector(s),[p,j]=document.querySelectorAll('tbody');
 function row(t,values){const r=t.insertRow();for(const v of values)r.insertCell().textContent=v??'—';return r}
@@ -38,7 +38,21 @@ for(const x of days.reverse()){
 const item=document.createElement('div'),bar=document.createElement('progress');
 bar.max=Math.max(1,d.daily_cents||0,...days.map(v=>v.used));bar.value=x.used;
 item.append(new Date(x.day*86400000).toISOString().slice(0,10)+' ',bar,' '+x.used+' cents');h.append(item)}
-for(const a of d.accounts){const c=a.capacity,w=c?.windows.find(x=>x.window==='day');const tr=row(p,[a.name,!w?'Unknown':w.included-w.used<=a.reserve?'At reserve':'Available',w? w.used+' / '+w.included:'Unavailable',w?Math.max(0,w.included-w.used):null,a.reserve,c?.nextStartUSD,c?.extraStarts]);if(w?.included){const bar=document.createElement('progress');bar.max=w.included;bar.value=w.used;tr.cells[2].prepend(bar,' ')}}
+const rules=q('#windows'),details=q('#details');rules.replaceChildren();details.replaceChildren();
+for(const w of d.start_windows||[]){
+const line=document.createElement('p');
+line.textContent='Fleet · '+w.seconds+'s · '+w.used+' / '+w.limit+' starts · '+w.remaining+' remaining';
+rules.append(line)}
+for(const a of d.accounts){
+const c=a.capacity,w=c?.windows.find(x=>x.window==='day');
+const limited=c?.windows.some(x=>x.used+(x.window==='day'?a.reserve:0)>=x.included);
+const health=!w?'Unknown':limited?'At limit':c.nextStartUSD!==0||c.extraStarts!=='fail'?'Check pricing':'Available';
+const tr=row(p,[a.name,health,w? w.used+' / '+w.included:'Unavailable',w?Math.max(0,w.included-w.used):null,a.reserve,c?.nextStartUSD,c?.extraStarts]);
+if(w?.included){const bar=document.createElement('progress');bar.max=w.included;bar.value=w.used;tr.cells[2].prepend(bar,' ')}
+const item=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');
+title.textContent=a.name+' · '+(a.tier||'Plan unknown')+' · '+(c?.windows.map(x=>x.window+' '+x.used+'/'+x.included).join(' · ')||'Quota unavailable');
+pre.textContent=JSON.stringify({limits:a.limits,cost:a.cost,machines:a.machines,snapshots:a.snapshots},null,2);
+item.append(title,pre);details.append(item)}
 for(const x of d.jobs.sort((a,b)=>b.queued-a.queued))row(j,[x.queued?new Date(x.queued*1000).toLocaleString():null,x.id,x.repo,x.label,x.account,x.phase,x.result]);
 q('p').textContent=d.jobs.length+' recent jobs · '+d.leases+' capacity reservations · '+new Date().toLocaleTimeString();q('main').hidden=false
 }catch{q('main').hidden=true;q('#auto').checked=false;q('p').textContent='Unable to load data. Check the token and retry.'}finally{loading=false}}

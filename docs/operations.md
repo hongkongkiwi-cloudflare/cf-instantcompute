@@ -58,7 +58,7 @@ ic provider add e2b --key-env E2B_API_KEY --snapshot template-id
 ic provider add daytona --key-env DAYTONA_API_KEY --snapshot clean-runner
 ```
 
-These start with a daily limit of one. Each sandbox needs a trusted Linux x64 image with the unpacked GitHub runner and dependencies in /opt/actions-runner, no existing registration and no baked secrets. Verify permissions and outbound networking before enabling jobs.
+Start limits are optional. See [quota configuration](quotas.md). Each sandbox needs a trusted Linux x64 image with the unpacked GitHub runner and dependencies in /opt/actions-runner, no existing registration and no baked secrets. Verify permissions and outbound networking before enabling jobs.
 
 - [Boat](https://docs.boat.dev/api/v1.md) uses the boat.dev compatibility API, saved snapshots, account secrets disabled, ownership labels, idempotency and command stdin. Its TTL stops a sandbox. Verify actual deletion separately.
 - [E2B](https://e2b.dev/docs) requires a secure template with an envd access token. The adapter uses a one-hour timeout and the e2b.app domain. The sandbox receives its own JIT registration through the process API. Protect process records.

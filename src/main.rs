@@ -37,8 +37,56 @@ enum RunnerAction {
     /// Remove the per-user runner service
     Remove,
 }
+#[derive(clap::Args)]
+struct LimitArgs {
+    /// Optional UTC day cap. Zero blocks starts
+    #[arg(long, visible_alias = "per-day")]
+    daily_limit: Option<u32>,
+    #[arg(long, visible_alias = "per-hour")]
+    hourly_limit: Option<u32>,
+    #[arg(long, visible_alias = "per-minute")]
+    minute_limit: Option<u32>,
+    /// Repeatable rolling SECONDS=STARTS rule
+    #[arg(long)]
+    window: Vec<String>,
+}
+impl LimitArgs {
+    fn apply(&self, v: &mut Value) -> Result<()> {
+        if let Some(n) = self.daily_limit {
+            v["daily_limit"] = json!(n);
+        }
+        let mut limits = StartLimits::default();
+        for (s, n) in [(60, self.minute_limit), (3600, self.hourly_limit)] {
+            if let Some(n) = n {
+                limits.0.insert(s, n);
+            }
+        }
+        for arg in &self.window {
+            let (s, n) = arg.split_once('=').context("use --window SECONDS=STARTS")?;
+            ensure!(
+                limits.0.insert(s.parse()?, n.parse()?).is_none(),
+                "duplicate start window"
+            );
+        }
+        ensure!(limits.valid(), "window must be positive");
+        for (secs, n) in limits.0 {
+            v["start_limits"][secs.to_string()] = json!(n);
+        }
+        Ok(())
+    }
+}
 #[derive(Subcommand)]
 enum ProviderCmd {
+    /// Update only specified limits. Clear first to replace all limits
+    Limits {
+        name: String,
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long)]
+        clear: bool,
+        #[command(flatten)]
+        limits: LimitArgs,
+    },
     List,
     Add {
         provider: String,
@@ -56,8 +104,8 @@ enum ProviderCmd {
         accept_windows_license: bool,
         #[arg(long, requires = "platform")]
         accept_24h_minimum: bool,
-        #[arg(long, default_value_t = 1)]
-        daily_limit: u32,
+        #[command(flatten)]
+        limits: LimitArgs,
         #[arg(long, default_value = "runner.local.json")]
         file: PathBuf,
     },
@@ -93,6 +141,14 @@ enum Cmd {
         label: Option<String>,
         #[command(subcommand)]
         task: runner::ci::Task,
+    },
+    /// Query live account limits alongside local counters without starting a guest
+    Quotas {
+        /// Read the current InstaBox and Boat CLI sessions instead of a runner file
+        #[arg(long, conflicts_with = "file")]
+        signed_in: bool,
+        #[arg(default_value = "runner.local.json")]
+        file: PathBuf,
     },
     /// Compare native pool journals with the visible provider inventory
     Inventory {
@@ -232,14 +288,17 @@ fn key(a: &Account) -> Result<String> {
     Ok(v)
 }
 fn usage(c: &Client, a: &Account) -> Result<Capacity> {
+    a.provider
+        .capacity(&usage_data(c, a)?)
+        .context("missing cost.starts")
+}
+fn usage_data(c: &Client, a: &Account) -> Result<Value> {
     let res = c
         .get(a.provider.endpoint("usage"))
         .header("X-API-Key", key(a)?)
         .send()?
         .error_for_status()?;
-    a.provider
-        .capacity(&res.json()?)
-        .context("missing cost.starts")
+    Ok(res.json()?)
 }
 fn select(cli: &Cli, c: &Client, pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
     if let Some(url) = &cli.coordinator {
@@ -521,6 +580,12 @@ fn main() -> Result<std::process::ExitCode> {
         Cmd::Provider(cmd) => {
             match cmd {
                 ProviderCmd::List => runner::providers(),
+                ProviderCmd::Limits {
+                    name,
+                    file,
+                    clear,
+                    limits,
+                } => runner::set_limits(file, name, *clear, limits)?,
                 ProviderCmd::Add {
                     provider,
                     name,
@@ -529,7 +594,7 @@ fn main() -> Result<std::process::ExitCode> {
                     platform,
                     accept_windows_license,
                     accept_24h_minimum,
-                    daily_limit,
+                    limits,
                     file,
                 } => runner::add(
                     file,
@@ -537,7 +602,7 @@ fn main() -> Result<std::process::ExitCode> {
                     name.as_deref().unwrap_or(provider),
                     key_env.as_deref(),
                     snapshot.as_deref(),
-                    *daily_limit,
+                    limits,
                     (
                         platform.as_deref(),
                         *accept_windows_license,
@@ -552,6 +617,14 @@ fn main() -> Result<std::process::ExitCode> {
             0
         }
         Cmd::Ci { file, label, task } => runner::ci::run(file, label.as_deref(), task, &c)?,
+        Cmd::Quotas { file, signed_in } => {
+            if *signed_in {
+                runner::quotas::sessions()?
+            } else {
+                runner::quotas::report(file, &c)?;
+            }
+            0
+        }
         Cmd::Inventory { file } => {
             runner::inventory(file, &c)?;
             0
@@ -651,11 +724,15 @@ fn main() -> Result<std::process::ExitCode> {
             }
             let mut failed = false;
             for a in &pool.accounts {
-                match usage(&c, a) {
-                    Ok(v) => println!(
-                        "{}",
-                        json!({"account":a.name,"capacity":v,"eligible":v.score(a.reserve,0).is_some()})
-                    ),
+                match usage_data(&c, a) {
+                    Ok(raw) => {
+                        let v = a.provider.capacity(&raw);
+                        failed |= v.is_none();
+                        println!(
+                            "{}",
+                            json!({"account":a.name,"capacity":v,"provider_quota":runner::quotas::instabox(&raw),"eligible":v.is_some_and(|v|v.score(a.reserve,0).is_some())})
+                        )
+                    }
                     Err(e) => {
                         failed = true;
                         eprintln!("{}: {e}", a.name)

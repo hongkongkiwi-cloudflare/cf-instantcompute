@@ -13,7 +13,9 @@ struct Profile {
     provider: String,
     dir: PathBuf,
     label: String,
-    daily_limit: u32,
+    daily_limit: Option<u32>,
+    #[serde(default)]
+    start_limits: StartLimits,
     bootstrap: Option<PathBuf>,
     #[serde(default)]
     keep_alive: bool,
@@ -30,6 +32,8 @@ struct Fleet {
 struct Journal {
     day: u64,
     used: BTreeMap<String, u32>,
+    #[serde(default)]
+    starts: BTreeMap<String, Vec<u64>>,
     cursor: usize,
     active: Option<Active>,
 }
@@ -117,7 +121,7 @@ impl Fleet {
                     && valid_label(&p.provider)
                     && p.dir.is_absolute()
                     && p.dir.is_dir()
-                    && p.daily_limit > 0,
+                    && p.start_limits.valid(),
                 "invalid profile"
             );
             ensure!(
@@ -176,6 +180,7 @@ impl Fleet {
             return save(path, &state);
         }
         let today = now() / 86400;
+        ensure!(state.day <= today, "budget clock moved backwards");
         if state.day != today {
             state.day = today;
             state.used.clear()
@@ -183,7 +188,11 @@ impl Fleet {
         for offset in 0..self.profiles.len() {
             let i = (state.cursor + offset) % self.profiles.len();
             let p = &self.profiles[i];
-            if state.used.get(&p.name).copied().unwrap_or(0) >= p.daily_limit
+            if p.daily_limit
+                .is_some_and(|n| state.used.get(&p.name).copied().unwrap_or(0) >= n)
+                || !p
+                    .start_limits
+                    .allows(state.starts.entry(p.name.clone()).or_default(), now())
                 || p.eligible().is_err()
             {
                 continue;
@@ -194,7 +203,15 @@ impl Fleet {
             };
             ensure!(valid_label(id), "invalid job name");
             state.cursor = (i + 1) % self.profiles.len();
-            *state.used.entry(p.name.clone()).or_default() += 1;
+            let t = now();
+            if state.day != t / 86400 {
+                state.day = t / 86400;
+                state.used.clear();
+            }
+            p.start_limits
+                .record(state.starts.entry(p.name.clone()).or_default(), t);
+            let used = state.used.entry(p.name.clone()).or_default();
+            *used = used.saturating_add(1);
             state.active = Some(Active {
                 account: p.name.clone(),
                 id: id.into(),
@@ -268,7 +285,7 @@ fn summarize(p: &Profile, journal: &Journal, list: &Value) -> Result<Value> {
         0
     };
     Ok(
-        json!({"name":p.name,"provider":p.provider,"visible":rows.len(),"journal":status,"remaining":p.daily_limit.saturating_sub(used)}),
+        json!({"name":p.name,"provider":p.provider,"visible":rows.len(),"journal":status,"start_windows":p.start_limits.status(journal.starts.get(&p.name).map(Vec::as_slice).unwrap_or_default(),now()),"remaining":p.daily_limit.map(|n|n.saturating_sub(used))}),
     )
 }
 pub fn inventory(path: &Path) -> Result<()> {
@@ -345,7 +362,8 @@ mod tests {
             name: name.into(),
             provider: provider.into(),
             dir: std::env::temp_dir(),
-            daily_limit: 1,
+            daily_limit: Some(1),
+            start_limits: StartLimits::default(),
             label: "instantcompute-arm64".into(),
             bootstrap: None,
             keep_alive: false,

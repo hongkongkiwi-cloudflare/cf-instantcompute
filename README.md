@@ -26,6 +26,8 @@ Experimental GitLab, Azure and Buildkite launchers handle one job. The Jenkins l
 
 ## Self-hosted runner pools
 
+[Inspect quotas and set optional limits](docs/quotas.md). Use `ic quotas --signed-in` for existing InstaBox and Boat CLI sessions, or `ic quotas runner.local.json` for a configured fleet.
+
 On macOS and Linux, start with `ic service wizard`. The [service guide](docs/operations.md#operate-from-one-binary) covers installation, diagnostics, signed upgrades and recovery. The optional [dashboard](docs/operations.md#pause-and-recover-a-coordinator) shows job status and spending and can pause new admissions.
 
 Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent includes Apple container, Docker, Podman, InstaBox, Boat, E2B and Daytona adapters. Daily reservations can span pools and accounts.
