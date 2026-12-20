@@ -9,3 +9,7 @@ ic-panda "$dir" docker check
 ic-panda "$dir" docker create "$name"
 trap 'ic-panda "$dir" docker delete "$name"; rm -rf "$dir"' EXIT
 echo '"printf verified"' | ic-panda "$dir" docker exec "$name" | jq -e '.exitCode==0 and (.output|contains("verified"))'
+printf 'binary\000test\377' >"$dir/input"
+ic-panda "$dir" docker upload "$name" /tmp/ic-data <"$dir/input"
+ic-panda "$dir" docker download "$name" /tmp/ic-data >"$dir/output"
+cmp "$dir/input" "$dir/output"

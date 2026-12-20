@@ -42,13 +42,56 @@ pub fn run() -> crate::Result<()> {
             "list" => json!(api.list()?),
             "create" => json!(api.create(id)?),
             "state" => json!(api.state(id)?),
-            "delete" => {
-                api.power(id, "delete")?;
+            "start" | "stop" | "delete" => {
+                api.power(id, op)?;
                 json!(true)
             }
-            "exec" => {
+            "keep-alive" => {
+                let minutes = args
+                    .get(5)
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| *n > 0 && *n <= api.info().max_unattended_minutes)
+                    .ok_or("invalid lifetime")?;
+                api.keep_alive(id, minutes)?;
+                json!(true)
+            }
+            "upload" | "download" => {
+                use std::io::{Read, Write};
+                let path = args
+                    .get(5)
+                    .filter(|p| !p.is_empty())
+                    .ok_or("missing guest path")?;
+                if op == "upload" {
+                    let mut bytes = Vec::new();
+                    std::io::stdin()
+                        .take(16777217)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    if bytes.len() > 16777216 {
+                        return Err("upload exceeds 16 MiB".into());
+                    }
+                    api.upload(id, path, &bytes, true)?;
+                    json!(true)
+                } else {
+                    let offset = match args.get(6) {
+                        Some(s) => s.parse().map_err(|_| "invalid offset")?,
+                        None => 0,
+                    };
+                    let data = api.download(id, path, offset, 1024 * 1024)?;
+                    std::io::stdout()
+                        .write_all(&data)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(());
+                }
+            }
+            "spawn" | "exec" => {
                 let cmd: Value =
                     serde_json::from_reader(std::io::stdin()).map_err(|e| e.to_string())?;
+                if op == "spawn" {
+                    api.spawn(id, cmd.as_str().ok_or("expected JSON string")?)?;
+                    println!("true");
+                    return Ok(());
+                }
                 let (code, output) = api.exec(
                     id,
                     cmd.as_str().ok_or("expected JSON string")?,

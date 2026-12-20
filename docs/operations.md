@@ -4,24 +4,38 @@
 
 One trusted private GitHub repository can use a single always-on agent with `repository` set in its JSON. It polls GitHub directly and needs no public URL. Keep one agent per repository in this mode.
 
-Use the [Cloudflare coordinator](runners.md) when several repositories or agents share the queue. Agents make outbound HTTPS requests. The Worker can also provision its original InstaBox labels without an agent. Managed pool labels require a running agent. A sleeping laptop cannot supply Docker capacity.
+Use the [Cloudflare coordinator](runners.md) when several repositories or agents share the queue. Agents make outbound HTTPS requests. The Worker can also provision its original InstaBox labels without an agent. Managed pool labels require a running agent. A sleeping laptop cannot supply local capacity.
 
 ## First local job
 
 Install the matching [release](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) or build with `cargo install --locked --path .`. Verify downloaded archives against the release's SHA256SUMS before extraction. Checksums detect corrupted files and require a trusted release source. The release includes a Homebrew formula and Scoop manifest. Download the formula into a local tap or install the downloaded Scoop manifest with `scoop install ./ic.json`.
 
-From the checkout build the separate guest image and initialize a private configuration.
+### Choose a local engine
+
+On an Apple silicon Mac with Apple’s `container` CLI, build the Linux guest from the repository root.
 
 ```sh
-docker build -t ic-runner:local - <bridge/Dockerfile
+container system start
+container build -f bridge/Dockerfile -t ic-runner:local bridge
+```
+
+If you already built the image in Docker, import it with `docker save ic-runner:local | container image load`. For Docker or Podman alone, use `docker build -t ic-runner:local - <bridge/Dockerfile` or `podman build -t ic-runner:local - <bridge/Dockerfile`.
+
+Initialize a private configuration. The wizard also accepts `auto` as its default source.
+
+```sh
 mkdir -p "$HOME/.config/instantcompute"
 cd "$HOME/.config/instantcompute"
 umask 077
 ic init --repository OWNER/PRIVATE_REPO
 ic provider list
-ic provider add docker --daily-limit 5
+ic provider add auto --daily-limit 5
 ic serve --check
 ```
+
+At enrollment, `auto` tries Apple on Apple silicon, then Docker, then Podman. It needs a running engine with a local Linux runner image. Use `ic provider add apple`, `docker` or `podman` to specify one. The agent stores the engine and image digest. Apple’s CLI uses the local tag, so the agent checks its digest before claiming and verifies the actual guest before handing over registration. A tag change requires an explicit configuration update. Drain before changing engines so cleanup still reaches the original guests. For ongoing failover, configure separate eligible sources with independent limits and names. The agent never silently moves a claimed job to another engine.
+
+Apple guests run Linux ARM64 jobs. Native macOS builds such as Xcode require a macOS runner. Keep the host awake with the selected engine running and on the service PATH.
 
 For coordinated mode omit `--repository` when initializing. Set [the appropriate service credentials](capacity.md) and use the label from the check in a trusted workflow. Run `ic serve` in the foreground. No guest starts until work arrives. To inspect the journal or wait for completion after stopping the poller, run
 

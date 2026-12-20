@@ -1,0 +1,153 @@
+//! Resolve the engine once at enrollment. Never switch engines under a live journal.
+use super::*;
+pub(super) const TAG: &str = "ic-runner:local";
+pub(super) fn command(engine: &str) -> Command {
+    let mut cmd = Command::new(if engine == "apple" {
+        "container"
+    } else {
+        engine
+    });
+    cmd.env_remove("IC_FLEET_TOKEN")
+        .env_remove("IC_GITHUB_TOKEN")
+        .env_remove("IC_ADMIN_TOKEN");
+    cmd
+}
+pub(super) fn inspect(engine: &str, image: &str) -> Result<(String, String)> {
+    let output = command(engine).args(["image", "inspect", image]).output()?;
+    ensure!(output.status.success(), "image unavailable on {engine}");
+    let v: Value = serde_json::from_slice(&output.stdout)?;
+    metadata(engine, &v[0])
+}
+fn metadata(engine: &str, row: &Value) -> Result<(String, String)> {
+    let os = if engine == "apple" {
+        &row["variants"][0]["platform"]["os"]
+    } else {
+        &row["Os"]
+    };
+    ensure!(os == "linux", "expected a Linux guest");
+    let (id, arch) = if engine == "apple" {
+        (
+            &row["configuration"]["descriptor"]["digest"],
+            &row["variants"][0]["platform"]["architecture"],
+        )
+    } else {
+        (row.get("Id").unwrap_or(&row["ID"]), &row["Architecture"])
+    };
+    let raw = id.as_str().context("missing image ID")?;
+    let hash = raw.strip_prefix("sha256:").unwrap_or(raw);
+    ensure!(
+        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid digest"
+    );
+    let arch = match arch.as_str() {
+        Some("arm64") => "arm64",
+        Some("amd64") => "x64",
+        _ => anyhow::bail!("unsupported image architecture"),
+    };
+    Ok((format!("sha256:{hash}"), arch.into()))
+}
+pub(super) fn choose(request: &str) -> Result<(String, String, String)> {
+    let mut errors = vec![];
+    for engine in ["apple", "docker", "podman"] {
+        if request != "auto" && request != engine {
+            continue;
+        }
+        if engine == "apple" && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            continue;
+        }
+        if engine == "apple"
+            && !command(engine)
+                .args(["system", "status"])
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .any(|s| s.split_whitespace().eq(["status", "running"]))
+                })
+        {
+            errors.push("apple unavailable".into());
+            continue;
+        }
+        match inspect(engine, TAG) {
+            Ok((id, arch)) => return Ok((engine.into(), id, arch)),
+            Err(e) => errors.push(format!("{engine}: {e}")),
+        }
+    }
+    anyhow::bail!(
+        "build or import {TAG} on a running engine ({})",
+        errors.join(", ")
+    )
+}
+impl Controller<'_> {
+    pub(super) fn apple_start(&self, name: &str, id: &str, image: &str) -> Result<()> {
+        self.local_check()?;
+        self.docker(
+            None,
+            &[
+                "run",
+                "--rm",
+                "-d",
+                "--name",
+                name,
+                "--label",
+                &format!("ic.job={id}"),
+                "--cap-drop",
+                "ALL",
+                "--ulimit",
+                "nproc=512:512",
+                "--cpus",
+                "2",
+                "--memory",
+                "4g",
+                "--user",
+                "1000:1000",
+                TAG,
+                "sleep",
+                "3600",
+            ],
+            "",
+        )?;
+        let out = command("apple").args(["inspect", name]).output()?;
+        ensure!(out.status.success(), "Apple container inspection failed");
+        let v: Value = serde_json::from_slice(&out.stdout)?;
+        let c = &v[0]["configuration"];
+        ensure!(
+            c["image"]["descriptor"]["digest"] == image && c["labels"]["ic.job"] == id,
+            "unexpected guest image or job"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn validates_local_metadata() {
+        let id = "a".repeat(64);
+        let digest = format!("sha256:{id}");
+        let mut guest = json!({"configuration":{"descriptor":{"digest":digest}},"variants":[{"platform":{"os":"linux","architecture":"arm64"}}]});
+        assert_eq!(
+            metadata("apple", &guest).unwrap(),
+            (digest.clone(), "arm64".into())
+        );
+        guest["variants"][0]["platform"]["os"] = json!("windows");
+        assert!(metadata("apple", &guest).is_err());
+        assert_eq!(
+            metadata(
+                "podman",
+                &json!({"Id":id,"Architecture":"amd64","Os":"linux"})
+            )
+            .unwrap(),
+            (digest, "x64".into())
+        );
+        assert!(
+            metadata(
+                "docker",
+                &json!({"Id":"tag","Architecture":"amd64","Os":"linux"})
+            )
+            .is_err()
+        );
+    }
+}

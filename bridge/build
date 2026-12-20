@@ -5,7 +5,7 @@ source_dir=${1:?path to trusted PandaCode checkout}
 out=${2:-"$HOME/.cargo/bin/ic-panda"}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-git -C "$source_dir" archive HEAD | tar -xf - -C "$tmp"
+git -C "$source_dir" archive "${IC_PANDA_REV:-c268c7500f87d948b8f4ef8da45b2d0c1b5ee4f3}" | tar -xf - -C "$tmp"
 cd "$tmp/src-tauri"
 cp "$root/driver.rs" src/ic_driver.rs
 printf '\npub mod ic_driver;\n' >> src/lib.rs

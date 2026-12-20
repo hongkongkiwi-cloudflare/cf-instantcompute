@@ -9,6 +9,7 @@ use std::{
 mod daytona;
 mod direct;
 mod guest;
+mod local;
 mod ops;
 mod sandbox;
 pub use ops::{add, init, providers, report, simulate};
@@ -152,15 +153,15 @@ impl Config {
                 "invalid account or missing pools"
             );
             ensure!(
-                !self.accounts[..i]
-                    .iter()
-                    .any(|b| b.name == a.name || b.key_env == a.key_env),
-                "duplicate account or Docker engine"
+                !self.accounts[..i].iter().any(|b| b.name == a.name
+                    || (b.key_env == a.key_env
+                        && (a.key_env.is_some() || a.provider == b.provider))),
+                "duplicate account or local engine"
             );
             match a.provider.as_str() {
-                "docker" | "podman" => ensure!(
+                "apple" | "docker" | "podman" => ensure!(
                     a.key_env.is_none() && a.reserve == 0,
-                    "local Docker needs no API key or reserve"
+                    "local engine needs no API key or reserve"
                 ),
                 "boat" | "e2b" | "daytona" => ensure!(
                     a.key_env.as_deref().is_some_and(safe_id)
@@ -216,7 +217,7 @@ impl Config {
                 );
                 ensure!(
                     a.key_env.is_some() || p.max_hosts == 1,
-                    "Docker manages one existing host"
+                    "local engine manages one existing host"
                 );
                 for index in 0..p.max_hosts {
                     let name = format!("{}-{}-{index}", a.name, p.name);
@@ -820,9 +821,10 @@ mod tests {
     #[ignore = "requires local IC_TEST_IMAGE and IC_TEST_ARCH"]
     fn concurrent_docker_jobs() -> Result<()> {
         let image = env::var("IC_TEST_IMAGE")?;
+        let engine = env::var("IC_TEST_ENGINE").unwrap_or_else(|_| "docker".into());
         let arch = env::var("IC_TEST_ARCH")?;
         let h = hosts(
-            json!({"agent":"local","accounts":[{"name":"docker","provider":"docker","daily_limit":2,"pools":[{"name":"tests","label":format!("instantcompute-shared-linux-{arch}"),"shared":{"slots":2,"image":image}}]}]}),
+            json!({"agent":"local","accounts":[{"name":"docker","provider":engine,"daily_limit":2,"pools":[{"name":"tests","label":format!("instantcompute-shared-linux-{arch}"),"shared":{"slots":2,"image":image}}]}]}),
         )?;
         let c = controller(&h[0]);
         c.local_check()?;

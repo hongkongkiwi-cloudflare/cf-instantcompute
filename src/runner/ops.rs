@@ -129,6 +129,7 @@ pub fn providers() {
             "linux-x64 windows-x64 macos-arm64",
             "dedicated/shared",
         ),
+        ("apple", "linux-arm64", "shared"),
         ("docker", "linux-x64 linux-arm64", "shared"),
         ("podman", "linux-x64 linux-arm64", "shared"),
         ("boat", "linux-x64", "snapshot"),
@@ -163,26 +164,10 @@ pub fn add(
     let _guard = lock(path)?;
     let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
     let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"daily_limit":limit,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
-    if matches!(provider, "docker" | "podman") {
-        let out = Command::new(provider)
-            .args([
-                "image",
-                "inspect",
-                "ic-runner:local",
-                "--format",
-                "{{.Id}} {{.Architecture}}",
-            ])
-            .output()?;
-        ensure!(out.status.success(), "build ic-runner:local first");
-        let (id, arch) = std::str::from_utf8(&out.stdout)?
-            .trim()
-            .split_once(' ')
-            .context("invalid image metadata")?;
-        let suffix = match arch {
-            "arm64" => "arm64",
-            "amd64" => "x64",
-            _ => anyhow::bail!("unsupported architecture"),
-        };
+    if matches!(provider, "auto" | "apple" | "docker" | "podman") {
+        let (engine, id, suffix) = local::choose(provider)?;
+        println!("Selected {engine} ({suffix})");
+        account["provider"] = json!(engine);
         account["pools"][0] = json!({"name":"tests","label":format!("instantcompute-shared-linux-{suffix}"),"shared":{"slots":1,"image":id}});
     }
     v["accounts"]

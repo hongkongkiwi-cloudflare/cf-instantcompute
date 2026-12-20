@@ -202,8 +202,15 @@ impl Controller<'_> {
             return self.exec(m, json!({"argv":argv}), input);
         }
         ensure!(self.host.key_env.is_none(), "missing remote host");
-        let mut child = Command::new(&self.host.provider)
-            .args(args)
+        let mut engine = local::command(&self.host.provider);
+        if self.host.provider == "apple" && args[0] == "exec" {
+            engine
+                .args(["exec", "--user", "1000:1000"])
+                .args(&args[1..]);
+        } else {
+            engine.args(args);
+        }
+        let mut child = engine
             .env_remove("IC_FLEET_TOKEN")
             .env_remove("IC_GITHUB_TOKEN")
             .stdin(Stdio::piped())
@@ -211,19 +218,27 @@ impl Controller<'_> {
             .stderr(Stdio::null())
             .spawn()?;
         child.stdin.take().unwrap().write_all(input.as_bytes())?;
-        ensure!(child.wait()?.success(), "Docker {} failed", args[0]);
+        ensure!(
+            child.wait()?.success(),
+            "{} {} failed",
+            self.host.provider,
+            args[0]
+        );
         Ok(())
     }
     pub(super) fn local_check(&self) -> Result<()> {
-        self.docker(
-            None,
-            &[
-                "image",
-                "inspect",
-                &self.host.shared.as_ref().unwrap().image,
-            ],
-            "",
-        )
+        let expected = &self.host.shared.as_ref().unwrap().image;
+        let image = if self.host.provider == "apple" {
+            local::TAG
+        } else {
+            expected.as_str()
+        };
+        let (id, arch) = local::inspect(&self.host.provider, image)?;
+        ensure!(
+            &id == expected && self.host.label.ends_with(&arch),
+            "local image digest or architecture mismatch"
+        );
+        Ok(())
     }
     pub(super) fn remove_container(&self, machine: Option<&str>, id: &str) -> Result<()> {
         // Only remove our labelled container. A timed-out container may already be gone.
@@ -235,7 +250,17 @@ impl Controller<'_> {
         if let Some(m) = machine {
             return self.exec(m, json!({"cmd":script}), "");
         }
-        let out = Command::new(&self.host.provider)
+        if self.host.provider == "apple" {
+            let out = local::command("apple")
+                .args(["list", "-a", "-q", "--label", &format!("ic.job={id}")])
+                .output()?;
+            ensure!(out.status.success(), "cannot inspect Apple guests");
+            if std::str::from_utf8(&out.stdout)?.lines().any(|s| s == name) {
+                self.docker(None, &["rm", "-f", &name], "")?
+            }
+            return Ok(());
+        }
+        let out = local::command(&self.host.provider)
             .args([
                 "ps",
                 "-aq",
@@ -260,29 +285,33 @@ impl Controller<'_> {
             if machine.is_some() {
                 self.docker(machine, &["pull", &s.image], "")?
             }
-            self.docker(
-                machine,
-                &[
-                    "run",
-                    "--pull=never",
-                    "--rm",
-                    "-d",
-                    "--name",
-                    &name,
-                    "--label",
-                    &format!("ic.job={id}"),
-                    "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges",
-                    "--pids-limit=512",
-                    "--cpus=2",
-                    "--memory=4g",
-                    "--user=1000:1000",
-                    &s.image,
-                    "sleep",
-                    "3600",
-                ],
-                "",
-            )?;
+            if self.host.provider == "apple" {
+                self.apple_start(&name, id, &s.image)?;
+            } else {
+                self.docker(
+                    machine,
+                    &[
+                        "run",
+                        "--pull=never",
+                        "--rm",
+                        "-d",
+                        "--name",
+                        &name,
+                        "--label",
+                        &format!("ic.job={id}"),
+                        "--cap-drop=ALL",
+                        "--security-opt=no-new-privileges",
+                        "--pids-limit=512",
+                        "--cpus=2",
+                        "--memory=4g",
+                        "--user=1000:1000",
+                        &s.image,
+                        "sleep",
+                        "3600",
+                    ],
+                    "",
+                )?;
+            }
             let arch = if self.host.label.ends_with("arm64") {
                 "aarch64"
             } else {

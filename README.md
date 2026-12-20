@@ -8,13 +8,13 @@
 
 Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489 starts, one more test job fits. At 490, the Action sends the job to `ubuntu-latest`. The CLI leaves an existing machine where it is, so you can still inspect it, download artifacts or delete it.
 
-**Status** · Docker has run live private GitHub jobs in standalone and coordinated mode. Remote providers are experimental. GitHub-hosted runners remain available through the routing Action.
+**Status** · Apple container has run live private GitHub jobs through the coordinator. Docker has run them in standalone and coordinated mode. Remote providers are experimental. GitHub-hosted runners remain available through the routing Action.
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
 ## Self-hosted runner pools
 
-Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent includes Docker, Podman, InstaBox, Boat, E2B and Daytona adapters. Daily reservations can span pools and accounts.
+Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent includes Apple container, Docker, Podman, InstaBox, Boat, E2B and Daytona adapters. Daily reservations can span pools and accounts.
 
 [Set up the agent](docs/capacity.md) · [Mixed configuration](examples/runner.json) · [Provider and API coverage](docs/provider-audit.md)
 
@@ -34,6 +34,8 @@ jobs:
 The coordinator receives a signed job event, checks capacity, registers a one-job runner and deletes its machine after completion. No preliminary routing job is required. For public repositories or automatic GitHub-hosted fallback use the [routing Action](#github-actions).
 
 ## Provider fleets and operations
+
+For local Linux jobs, [build or import the guest image](docs/operations.md#choose-a-local-engine) and run `ic provider add auto` after `ic init`. It checks Apple container on Apple silicon, Docker and Podman in order, then saves the selected engine and image digest. Apple runs Linux ARM64 guests. Native macOS jobs need a macOS runner.
 
 Use [a local fleet](docs/fleet.md) for one Docker host, several authorized profiles or mixed providers. The optional helper exposes PandaCode’s 22-provider catalog. Support ranges from lifecycle operations to ephemeral CI. The generated helper is separate from InstantCompute. **This is a fork of PandaCode** (the optional helper). [PandaCode upstream](https://github.com/aicodeking/pandacode).
 

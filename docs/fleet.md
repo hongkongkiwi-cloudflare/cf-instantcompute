@@ -4,7 +4,7 @@ The Cloudflare Worker handles GitHub events and InstaBox natively. An optional R
 
 ## Bring up Docker
 
-1. Configure the [GitHub App](runners.md) for one trusted private repository. Install Docker and use a trusted PandaCode source checkout with its desktop Rust build prerequisites. The helper build uses the committed HEAD in a temporary directory. It does not modify the source checkout. Tested against PandaCode commit `c268c7500f87d948b8f4ef8da45b2d0c1b5ee4f3`.
+1. Configure the [GitHub App](runners.md) for one trusted private repository. Install Docker and use a trusted PandaCode source checkout with its desktop Rust build prerequisites. The helper build uses the pinned commit below by default (override with a reviewed `IC_PANDA_REV`) in a temporary directory. It does not modify the source checkout. Tested against PandaCode commit `c268c7500f87d948b8f4ef8da45b2d0c1b5ee4f3`.
 2. From the InstantCompute checkout build the helper and runner image.
 
 ```sh
@@ -37,7 +37,7 @@ The Worker first tries native InstaBox capacity for x64. ARM64 goes directly to 
 
 ## Provider coverage
 
-Run `ic-panda PROFILE_DIR PROVIDER list`, `create NAME`, `state ID`, `exec ID` (JSON command string on stdin) or `delete ID`. ID is the native part after the provider prefix. These raw operations bypass coordination and can incur costs. Profiles use PandaCode's settings and credentials format. Some services also depend on local CLIs and their authenticated profiles. Use separate operating system users where a CLI shares global credentials.
+Run `ic-panda PROFILE_DIR PROVIDER list`, `create NAME`, `state ID`, `exec ID` (JSON command string on stdin) or `delete ID`. Where the upstream adapter supports them, use `start ID`, `stop ID`, `keep-alive ID MINUTES`, `spawn ID` (JSON command string on stdin), `upload ID PATH` (binary stdin up to 16 MiB, overwrites the destination) or `download ID PATH [OFFSET]` (binary stdout, up to 1 MiB per request). Increment the byte offset by the number of bytes received until EOF. AgentCore is lifecycle-only. ID is the native part after the provider prefix. These raw operations bypass coordination and can incur costs. Profiles use PandaCode's settings and credentials format. Some services also depend on local CLIs and their authenticated profiles. Use separate operating system users where a CLI shares global credentials.
 
 | Integration | Provider IDs |
 | --- | --- |

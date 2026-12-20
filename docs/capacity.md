@@ -28,10 +28,10 @@ This second limit charges every fleet claim, including reuse. Missing or zero-pr
 
 See [Boat and E2B setup](operations.md#provider-recipes) for dedicated Linux snapshots and templates.
 
-- `provider: "podman"` uses the Podman CLI with the same local image ID and shared Linux configuration. Use a separate config from Docker. Verify rootless resource limits on the host.
+- `provider: "podman"` uses the Podman CLI with the same local image ID and shared Linux configuration. Verify rootless resource limits on the host.
 - `provider: "daytona"` uses the REST API directly. Set account fields `key_env` and `snapshot` to the key variable and a trusted snapshot name. Use dedicated `instantcompute-linux-x64` pools only. The snapshot needs a working GitHub runner under /opt, /home, /data or /usr/local. Daytona receives the short-lived JIT config in a toolbox command, so protect provider logs. There is no live quota probe for this adapter. Use a small local limit and check provider auto-stop and deletion.
 
-Both adapters are experimental. Docker is the only engine exercised with real jobs.
+Podman and Daytona are experimental. See [local engine setup](operations.md#choose-a-local-engine) for Apple, Docker and automatic selection.
 
 ## Choose the isolation boundary
 
@@ -42,8 +42,8 @@ An **account** identifies one source of capacity and one start budget. A **pool*
 | `instantcompute-linux-x64` | Dedicated InstaBox CI VM |
 | `instantcompute-windows-x64` | Dedicated InstaBox Windows VM with PowerShell |
 | `instantcompute-macos-arm64` | Dedicated InstaBox Mac |
-| `instantcompute-shared-linux-x64` | Docker on an existing host or on an on-demand InstaBox CI VM |
-| `instantcompute-shared-linux-arm64` | Existing ARM64 Linux Docker engine |
+| `instantcompute-shared-linux-x64` | Docker or Podman on an existing host or Docker or on an on-demand InstaBox CI VM |
+| `instantcompute-shared-linux-arm64` | Apple container, Docker or Podman with a Linux ARM64 image |
 
 The [mixed example](../examples/runner.json) allows two dedicated VMs and one shared VM for four concurrent test jobs. Six simultaneous jobs can fit on three machines. All pools spend from the same ten-start UTC daily limit. No idle VMs are preallocated. For one dedicated runner per account, keep just the first pool and set `max_hosts` to 1.
 
@@ -86,7 +86,7 @@ jobs:
       - run: cargo --version
 ```
 
-The local engine stays up. Each container gets a new filesystem, non-root UID 1000, no added host mounts or Docker socket, all capabilities dropped, no new privileges, and limits of 2 CPUs, 4 GiB and 512 processes. Size the host for all slots plus host overhead. Containers share a kernel and may reach the same network. Use a dedicated engine, restrict network access and keep jobs from different trust domains on separate deployments. Never run untrusted PR code here.
+The local engine stays up. Each container gets a new filesystem, non-root UID 1000, no added host mounts or Docker socket, all capabilities dropped and limits of 2 CPUs and 4 GiB. Docker and Podman request no new privileges and a PID limit of 512. Apple uses a separate Linux VM per guest and a per-user nproc limit of 512. Size the host for all slots plus host overhead. Docker and Podman containers can share a kernel and may reach the same network. Use a dedicated engine, restrict network access and keep jobs from different trust domains on separate deployments. Never run untrusted PR code here.
 
 ### Add on-demand VMs
 
@@ -107,7 +107,7 @@ These pool entries explicitly accept additional provider charges. Add only those
 
 - Up to 16 hosts per pool, 64 host controllers total and 16 slots per shared host. Docker uses one existing engine. Set top-level `pooling_approved` to true for multiple authorized accounts. One account can have several pools without that flag.
 - Idle agents check the queue every ten seconds. Eligible pools compete for exact-label claims. Within one agent, reusable machines and lower configured prices take priority. See [placement](operations.md#placement). The agent tries to fill an existing shared VM in the same pool before opening another. It removes the VM when the last slot finishes unless an idle window is configured.
-- A local Docker container consumes one unit. A remote VM create attempt consumes one unit even if it fails. Additional jobs sharing that VM consume no extra starts. The agent also checks InstaBox minute, hour and day availability, daily reserve, zero quoted start price and `extraStarts=fail`. Usage is provider-reported. The local counter is shared only within this configuration. Run one controller per account and avoid simultaneous independent schedulers.
+- A local container consumes one unit. A remote VM create attempt consumes one unit even if it fails. Additional jobs sharing that VM consume no extra starts. The agent also checks InstaBox minute, hour and day availability, daily reserve, zero quoted start price and `extraStarts=fail`. Usage is provider-reported. The local counter is shared only within this configuration. Run one controller per account and avoid simultaneous independent schedulers.
 - Registration is requested after guest preparation. The one-hour lease includes setup. Shared VMs stop accepting jobs after 3,500 seconds and have a two-hour provider deletion deadline. Configure shorter workflow timeouts. A stopped agent cannot perform prompt cleanup.
 - Stop the service, then run `ic runner runner.local.json --drain` before changing names, credentials, pools or slot counts. Restart after a crash with the same configuration and adjacent state files. Protect this directory. After a lost create response the agent searches provider inventory for the journal job name and random ownership marker. A unique match is cleaned up. Missing or ambiguous matches block that host for manual reconciliation. Losing the journal also loses the ownership proof. Check GitHub for queued jobs after a failed bootstrap. A job may need cancellation and rerun.
 - `--check` is offline validation. It cannot verify permissions, capacity or guest compatibility. The fleet token authorizes all labels for this Worker. Use separate coordinators for separate trust domains. Collect redacted runner diagnostics externally before relying on ephemeral guests in production.
