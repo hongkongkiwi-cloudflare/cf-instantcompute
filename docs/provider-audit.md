@@ -7,14 +7,14 @@ Compared the installed bridge's `ic-panda providers` IDs against [PandaCode's sa
 | InstaBox | Native usage and start quota checks, REST access through `ic api`, CLI delegation, Worker lifecycle and experimental [runner pools](capacity.md). Worker lifecycle tested with simulated APIs. Paid guests have not been tested live. |
 | Docker | Local bridge lifecycle and GitHub App canary exercised. The native standalone agent also completed two live GitHub jobs and removed the containers and registrations. |
 | AWS EC2, Google Cloud, DigitalOcean, Vultr, Hetzner, RunPod | Optional bridge. Check machine image, SSH or management-agent readiness and cleanup per account. The bridge's AWS sandbox selects Linux even though PandaCode has separate Windows desktop commands. |
-| Daytona, Cloudflare, E2B, Modal, Vercel, CodeSandbox, Runloop, Blaxel, Tensorlake, Freestyle, boat, Google Colab | Optional bridge. Unverified for persistent background processes, runner dependencies, credentials, connectivity and lifetime. |
+| Daytona, Cloudflare, E2B, Modal, Vercel, CodeSandbox, Runloop, Blaxel, Tensorlake, Freestyle, boat, Google Colab | Boat, E2B and Daytona also have native Linux adapters. Remaining services use the optional bridge. Unverified for persistent background processes, runner dependencies, credentials, connectivity and lifetime. |
 | Railway, AWS AgentCore | Project or interpreter lifecycle only. Excluded from runner placement. |
 
 ## API boundaries
 
 - The [bridge](../bridge/driver.rs) exposes a subset of list, create, state, delete and command execution. Its check reports a configured adapter's unattended runtime. It does not prove a runner can boot or that a start is free.
 - PandaCode's keep-alive, detached spawn, file transfer, power operations beyond delete, connection setup, image and region catalogs, desktop streaming and input, Colab runtime management and deployment tools do not have a common InstantCompute API. AI model and coding-agent APIs are outside the compute integration.
-- The [legacy fleet](fleet.md) uses one serial slot, local start limits and Linux bootstrap. The [native agent](capacity.md) supports InstaBox, Docker, Podman and a dedicated Daytona snapshot path. Podman is outside the PandaCode catalog. The GitHub routing Action chooses a label before queueing. It cannot move an already queued job to a GitHub-hosted runner.
+- The [legacy fleet](fleet.md) uses one serial slot, local start limits and Linux bootstrap. The [native agent](capacity.md) supports InstaBox, Docker, Podman and dedicated Daytona, Boat and E2B paths. Podman is outside the PandaCode catalog. The GitHub routing Action chooses a label before queueing. It cannot move an already queued job to a GitHub-hosted runner.
 
 ## Next work in priority order
 

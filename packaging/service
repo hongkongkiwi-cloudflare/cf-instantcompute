@@ -1,0 +1,70 @@
+#!/bin/sh
+# User-scoped service installation. Secrets stay in the operator directory.
+set -eu
+umask 077
+d="$HOME/.config/instantcompute"
+name=dev.instantcompute.runner
+case "${1:-install}" in
+  install)
+    mkdir -p "$d"
+    cd "$d"
+    test -f runner.env || { echo "Create $d/runner.env first" >&2; exit 1; }
+    chmod 600 runner.env
+    ic serve --check
+    cp "$(command -v ic)" "$d/ic.new"
+    mv "$d/ic.new" "$d/ic"
+    cat > "$d/start-runner" <<'RUN'
+#!/bin/sh
+set -eu
+umask 077
+cd "$HOME/.config/instantcompute"
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+set -a
+. ./runner.env
+set +a
+exec ./ic serve
+RUN
+    chmod 700 start-runner
+    case "$(uname)" in
+      Darwin)
+        mkdir -p "$HOME/Library/LaunchAgents"
+        f="$HOME/Library/LaunchAgents/$name.plist"
+        test ! -e "$f" || { echo "Existing service, remove it first" >&2; exit 1; }
+        plutil -create xml1 "$f"
+        plutil -insert Label -string "$name" "$f"
+        plutil -insert ProgramArguments -json '[]' "$f"
+        plutil -insert ProgramArguments.0 -string "$d/start-runner" "$f"
+        plutil -insert RunAtLoad -bool YES "$f"
+        plutil -insert KeepAlive -bool YES "$f"
+        plutil -insert ThrottleInterval -integer 30 "$f"
+        plutil -insert StandardErrorPath -string "$d/agent.log" "$f"
+        launchctl bootstrap "gui/$(id -u)" "$f";;
+      Linux)
+        mkdir -p "$HOME/.config/systemd/user"
+        cat > "$HOME/.config/systemd/user/instantcompute.service" <<'UNIT'
+[Unit]
+Description=InstantCompute agent
+[Service]
+ExecStart=%h/.config/instantcompute/start-runner
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target
+UNIT
+        systemctl --user daemon-reload
+        systemctl --user enable --now instantcompute.service;;
+      *) exit 2;;
+    esac;;
+  remove)
+    case "$(uname)" in
+      Darwin)
+        launchctl bootout "gui/$(id -u)/$name"
+        rm "$HOME/Library/LaunchAgents/$name.plist";;
+      Linux)
+        systemctl --user disable --now instantcompute.service
+        rm "$HOME/.config/systemd/user/instantcompute.service"
+        systemctl --user daemon-reload;;
+    esac;;
+  *) exit 2;;
+esac

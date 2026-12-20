@@ -55,6 +55,11 @@ impl Controller<'_> {
             body["vcpus"] = json!(cpu);
             body["memMiB"] = json!(mem);
         }
+        if let Some(gpu) = &self.host.gpu {
+            body["snapshotId"] = json!(self.host.snapshot);
+            body["gpu"] = json!(gpu);
+            return body;
+        }
         body["templateId"] = match self.host.label.as_str() {
             "instantcompute-macos-arm64" => {
                 body["acceptMinimumLease"] = json!(true);
@@ -284,6 +289,13 @@ impl Controller<'_> {
                 "x86_64"
             };
             return self.docker(machine,&["exec",&name,"sh","-ec",&format!("test \"$(uname -sm)\" = 'Linux {arch}' && test -x /opt/actions-runner/run.sh")],"");
+        }
+        if self.host.gpu.is_some() {
+            self.exec(
+                machine.context("missing GPU guest")?,
+                json!({"cmd":"nvidia-smi -L | grep -q GPU"}),
+                "",
+            )?;
         }
         let body = match self.host.label.as_str() {
             "instantcompute-windows-x64" => powershell(include_str!("windows.ps1")),

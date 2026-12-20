@@ -26,6 +26,8 @@ This second limit charges every fleet claim, including reuse. Missing or zero-pr
 
 ## Other native providers
 
+See [Boat and E2B setup](operations.md#provider-recipes) for dedicated Linux snapshots and templates.
+
 - `provider: "podman"` uses the Podman CLI with the same local image ID and shared Linux configuration. Use a separate config from Docker. Verify rootless resource limits on the host.
 - `provider: "daytona"` uses the REST API directly. Set account fields `key_env` and `snapshot` to the key variable and a trusted snapshot name. Use dedicated `instantcompute-linux-x64` pools only. The snapshot needs a working GitHub runner under /opt, /home, /data or /usr/local. Daytona receives the short-lived JIT config in a toolbox command, so protect provider logs. There is no live quota probe for this adapter. Use a small local limit and check provider auto-stop and deletion.
 
@@ -104,7 +106,7 @@ These pool entries explicitly accept additional provider charges. Add only those
 ### Budgets and recovery
 
 - Up to 16 hosts per pool, 64 host controllers total and 16 slots per shared host. Docker uses one existing engine. Set top-level `pooling_approved` to true for multiple authorized accounts. One account can have several pools without that flag.
-- Idle agents check the queue every ten seconds. Eligible pools compete for exact-label claims. There is no cheapest-first ordering. The agent tries to fill an existing shared VM in the same pool before opening another. It removes the VM when the last slot finishes.
+- Idle agents check the queue every ten seconds. Eligible pools compete for exact-label claims. Within one agent, reusable machines and lower configured prices take priority. See [placement](operations.md#placement). The agent tries to fill an existing shared VM in the same pool before opening another. It removes the VM when the last slot finishes unless an idle window is configured.
 - A local Docker container consumes one unit. A remote VM create attempt consumes one unit even if it fails. Additional jobs sharing that VM consume no extra starts. The agent also checks InstaBox minute, hour and day availability, daily reserve, zero quoted start price and `extraStarts=fail`. Usage is provider-reported. The local counter is shared only within this configuration. Run one controller per account and avoid simultaneous independent schedulers.
 - Registration is requested after guest preparation. The one-hour lease includes setup. Shared VMs stop accepting jobs after 3,500 seconds and have a two-hour provider deletion deadline. Configure shorter workflow timeouts. A stopped agent cannot perform prompt cleanup.
 - Stop the service, then run `ic runner runner.local.json --drain` before changing names, credentials, pools or slot counts. Restart after a crash with the same configuration and adjacent state files. Protect this directory. After a lost create response the agent searches provider inventory for the journal job name and random ownership marker. A unique match is cleaned up. Missing or ambiguous matches block that host for manual reconciliation. Losing the journal also loses the ownership proof. Check GitHub for queued jobs after a failed bootstrap. A job may need cancellation and rerun.

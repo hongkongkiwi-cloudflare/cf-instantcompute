@@ -16,3 +16,5 @@ pool.lock
 
 *.runner-claims.*
 *.runner-spend.*
+
+*.local.lock

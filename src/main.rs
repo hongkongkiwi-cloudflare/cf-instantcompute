@@ -60,6 +60,13 @@ enum Cmd {
     },
     #[command(subcommand)]
     Provider(ProviderCmd),
+    /// Forecast a cold burst offline using configured prices and limits
+    Simulate {
+        label: String,
+        jobs: u32,
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+    },
     /// Print JSON lines or Prometheus textfile metrics
     Report {
         #[arg(default_value = "runner.local.json")]
@@ -424,6 +431,10 @@ fn main() -> Result<std::process::ExitCode> {
                     *daily_limit,
                 )?,
             };
+            0
+        }
+        Cmd::Simulate { file, label, jobs } => {
+            runner::simulate(file, label, *jobs)?;
             0
         }
         Cmd::Report { file, prometheus } => {

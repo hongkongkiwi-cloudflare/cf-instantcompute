@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+umask 077
+printf 'Agent name [builder] '
+read -r agent
+printf 'Private owner/repository (leave empty for Worker mode) '
+read -r repo
+printf 'Source [docker, podman, instabox, boat, e2b, daytona] '
+read -r provider
+printf 'UTC daily start limit [1] '
+read -r limit
+case "$provider" in
+  docker|podman) set --;;
+  instabox|boat|e2b|daytona)
+    printf 'Environment variable name for API key (never enter the key here) '
+    read -r key
+    set -- --key-env "$key"
+    if [ "$provider" != instabox ]; then
+      printf 'Runner snapshot or template name '
+      read -r image
+      set -- "$@" --snapshot "$image"
+    fi;;
+  *) exit 2;;
+esac
+d="$HOME/.config/instantcompute"
+mkdir -p "$d"
+cd "$d"
+file=$(mktemp -d ./init.XXXXXXXX)
+trap 'rm -rf "$file"' EXIT
+if [ -n "$repo" ]; then
+  ic init "$file/config.json" --agent "${agent:-builder}" --repository "$repo"
+else
+  ic init "$file/config.json" --agent "${agent:-builder}"
+fi
+ic provider add "$provider" --daily-limit "${limit:-1}" --file "$file/config.json" "$@"
+ic serve "$file/config.json" --check
+ln "$file/config.json" runner.local.json
+printf 'Saved %s/runner.local.json. Set service credentials before starting ic serve in this directory.\n' "$d"

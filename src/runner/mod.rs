@@ -11,7 +11,7 @@ mod direct;
 mod guest;
 mod ops;
 mod sandbox;
-pub use ops::{add, init, providers, report};
+pub use ops::{add, init, providers, report, simulate};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +52,8 @@ struct Spec {
     vcpus: Option<u32>,
     #[serde(default)]
     memory_mib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu: Option<String>,
     #[serde(default)]
     accept_24h_minimum: bool,
     #[serde(default)]
@@ -69,6 +71,8 @@ struct Host {
     vcpus: Option<u32>,
     #[serde(default)]
     memory_mib: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu: Option<String>,
     name: String,
     account: String,
     label: String,
@@ -168,6 +172,27 @@ impl Config {
                 _ => anyhow::bail!("unknown provider"),
             }
             for p in &a.pools {
+                if let Some(gpu) = &p.gpu {
+                    let (model, count) = gpu.split_once(':').unwrap_or((gpu, "1"));
+                    ensure!(
+                        safe_id(model)
+                            && count
+                                .parse::<u32>()
+                                .is_ok_and(|n| n.is_power_of_two() && n <= 16)
+                            && a.provider == "instabox"
+                            && a.snapshot.as_deref().is_some_and(safe_id)
+                            && p.label == format!("instantcompute-pool-gpu-{model}-{count}-x64")
+                            && p.start_cost_cents.is_some_and(|c| c > 0)
+                            && self.daily_budget_cents.is_some(),
+                        "GPU needs a dedicated InstaBox snapshot, GPU model/count label, price and budget"
+                    );
+                } else {
+                    ensure!(
+                        !p.label.starts_with("instantcompute-pool-gpu-"),
+                        "GPU label requires gpu"
+                    );
+                }
+
                 ensure!(
                     !matches!(a.provider.as_str(), "daytona" | "boat" | "e2b")
                         || matches!(
@@ -203,6 +228,7 @@ impl Config {
                         idle_seconds: p.idle_seconds,
                         vcpus: p.vcpus,
                         memory_mib: p.memory_mib,
+                        gpu: p.gpu.clone(),
                         provider: a.provider.clone(),
                         snapshot: a.snapshot.clone(),
                         start_cost_cents: p.start_cost_cents,
@@ -701,6 +727,19 @@ mod tests {
         }
         assert!(hosts(v.clone()).is_ok());
         v["repository"] = json!("org/../public");
+        assert!(hosts(v).is_err());
+    }
+    #[test]
+    fn gpu_requires_budget_and_exact_label() {
+        let mut v = json!({"agent":"local","accounts":[{"name":"paid","provider":"instabox","daily_limit":1,"key_env":"IB","snapshot":"snap_12","pools":[{"name":"gpu","label":"instantcompute-pool-gpu-l4-2-x64","gpu":"l4:2","start_cost_cents":200}]}]});
+        assert!(hosts(v.clone()).is_err());
+        v["daily_budget_cents"] = json!(300);
+        let h = hosts(v.clone()).unwrap();
+        let body = controller(&h[0]).request("ic-1");
+        assert_eq!(body["gpu"], "l4:2");
+        assert_eq!(body["snapshotId"], "snap_12");
+        assert!(body.get("templateId").is_none());
+        v["accounts"][0]["pools"][0]["gpu"] = json!("l4:3");
         assert!(hosts(v).is_err());
     }
     #[test]

@@ -193,6 +193,64 @@ pub fn add(
     save(path, &v)
 }
 
+/// Cold, simultaneous demand. A reused container slot costs no additional VM start.
+pub fn simulate(path: &Path, label: &str, jobs: u32) -> Result<()> {
+    let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let mut hosts = cfg.hosts()?;
+    hosts.retain(|h| h.label == label);
+    ensure!(
+        !hosts.is_empty() && jobs > 0,
+        "expected a configured label and a positive job count"
+    );
+    hosts.sort_by_key(|h| (h.start_cost_cents.unwrap_or(u64::MAX), h.name.clone()));
+    let mut remaining = jobs;
+    let mut cost = 0u64;
+    let mut used = BTreeMap::<String, u32>::new();
+    let mut plan = vec![];
+    for h in hosts {
+        if remaining == 0 {
+            break;
+        }
+        let slots = h.shared.as_ref().map_or(1, |s| s.slots as u32);
+        let starts = used.entry(h.account.clone()).or_default();
+        let unit = h
+            .start_cost_cents
+            .context("set start_cost_cents on each matching pool to simulate")?;
+        let allowed = cfg
+            .daily_budget_cents
+            .unwrap_or(u64::MAX)
+            .saturating_sub(cost)
+            .checked_div(unit)
+            .unwrap_or(u64::MAX);
+        let count = remaining.min(slots).min(if h.key_env.is_none() {
+            h.daily_limit - *starts
+        } else if *starts < h.daily_limit {
+            slots
+        } else {
+            0
+        });
+        let bill = if h.key_env.is_some() {
+            u32::from(count > 0)
+        } else {
+            count
+        }
+        .min(allowed.min(u32::MAX as u64) as u32);
+        if bill == 0 {
+            continue;
+        }
+        let placed = if h.key_env.is_some() { count } else { bill };
+        remaining -= placed;
+        *starts += bill;
+        cost += u64::from(bill) * unit;
+        plan.push(json!({"host":h.name,"starts":bill,"jobs":placed}));
+    }
+    println!(
+        "{}",
+        json!({"cold_burst":plan,"estimated_cents":cost,"unplaced":remaining})
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

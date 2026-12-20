@@ -1,0 +1,81 @@
+# Operating a runner
+
+## Choose a coordinator
+
+One trusted private GitHub repository can use a single always-on agent with `repository` set in its JSON. It polls GitHub directly and needs no public URL. Keep one agent per repository in this mode.
+
+Use the [Cloudflare coordinator](runners.md) when several repositories or agents share the queue. Agents make outbound HTTPS requests. The Worker can also provision its original InstaBox labels without an agent. Managed pool labels require a running agent. A sleeping laptop cannot supply Docker capacity.
+
+## First local job
+
+Install the matching [release](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) or build with `cargo install --locked --path .`. Verify downloaded archives against the release's SHA256SUMS before extraction. Checksums detect corrupted files and require a trusted release source. The release includes a Homebrew formula and Scoop manifest. Download the formula into a local tap or install the downloaded Scoop manifest with `scoop install ./ic.json`.
+
+From the checkout build the separate guest image and initialize a private configuration.
+
+```sh
+docker build -t ic-runner:local - <bridge/Dockerfile
+mkdir -p "$HOME/.config/instantcompute"
+cd "$HOME/.config/instantcompute"
+umask 077
+ic init --repository OWNER/PRIVATE_REPO
+ic provider list
+ic provider add docker --daily-limit 5
+ic serve --check
+```
+
+For coordinated mode omit `--repository` when initializing. Set [the appropriate service credentials](capacity.md) and use the label from the check in a trusted workflow. Run `ic serve` in the foreground. No guest starts until work arrives. To inspect the journal or wait for completion after stopping the poller, run
+
+```sh
+ic report
+ic report --prometheus
+ic serve --drain
+```
+
+Use a separate configuration directory per deployment. The agent holds exclusive locks. Keep names and credentials stable while draining. Never put a production config or service environment in the public checkout.
+
+## Provider recipes
+
+Use one command below on an initialized account-free configuration. Adding further sources requires the appropriate authorization and top-level `pooling_approved`. The CLI stores key variable names. Set their values in the service environment.
+
+```sh
+ic provider add instabox --key-env IB_PRIMARY
+ic provider add boat --key-env BOAT_API_KEY --snapshot clean-runner
+ic provider add e2b --key-env E2B_API_KEY --snapshot template-id
+ic provider add daytona --key-env DAYTONA_API_KEY --snapshot clean-runner
+```
+
+These start with a daily limit of one. Each sandbox needs a trusted Linux x64 image with the unpacked GitHub runner and dependencies in /opt/actions-runner, no existing registration and no baked secrets. Verify permissions and outbound networking before enabling jobs.
+
+- [Boat](https://docs.boat.dev/api/v1.md) uses the boat.dev compatibility API, saved snapshots, account secrets disabled, ownership labels, idempotency and command stdin. Its TTL stops a sandbox. Verify actual deletion separately.
+- [E2B](https://e2b.dev/docs) requires a secure template with an envd access token. The adapter uses a one-hour timeout and the e2b.app domain. The sandbox receives its own JIT registration through the process API. Protect process records.
+- [Daytona](https://www.daytona.io/docs/en/sandboxes/) uses a snapshot and a toolbox command. These three services have no live included-start probe here. Start with a supervised job and verify cleanup before increasing the limit.
+- Other PandaCode integrations remain in the optional [bridge](fleet.md). A matching name does not guarantee support for a particular guest, accelerator or background process.
+
+## Placement
+
+Use `instantcompute` for generic dedicated Linux x64 jobs. The Worker gives its original native route priority on this label. Use `instantcompute-linux-x64` for agent-only dedicated jobs or `instantcompute-shared-linux-arm64` for trusted ARM containers. The alias `instantcompute-linux-arm64` also uses a local shared container. Name custom pools with `instantcompute-pool-NAME-x64` or `instantcompute-shared-pool-NAME-x64` (also arm64 for local shared hosts). Use exactly one GitHub label. Pools with the same label must be interchangeable.
+
+Within one agent, eligible hosts prefer reusable shared capacity, lower configured start cents, lower average startup time and then host name. Unknown prices sort last. The controller skips a host briefly after errors or exhausted quota. Separate agents compete for claims. Confirmed cleanup before JIT allows one further Worker placement. After JIT issuance, investigate a stuck workflow before rerunning it.
+
+For a shared InstaBox pool set `idle_seconds` between 0 and 1800 to retain the empty VM briefly. Zero deletes immediately. The agent never keeps a completed job container for reuse. Warm VMs still cost money. Set both `vcpus` and `memory_mib` for explicit Linux or Windows InstaBox sizes supported by the plan. Size shared hosts for all their slots. See [capacity limits](capacity.md).
+
+## Services and monitoring
+
+- Linux or macOS: put exported variables in a user-owned, mode-600 `~/.config/instantcompute/runner.env` and run `packaging/service install` from the checkout. This is a shell file, so use only trusted input. Remove with `packaging/service remove`. User services depend on a login session and an available container engine. Drain before changing the installation.
+- Windows: set service credentials in the operator's user environment and run `packaging/service.ps1` under that user. This installs a sign-in scheduled task. Use `-Remove` to remove it.
+- Container: `docker build -f packaging/Dockerfile -t ic-controller .` builds the non-root controller for remote providers. Mount a private writable /data owned by UID 65532 and inject credentials at runtime. The controller image contains no Docker client. Keep the Docker daemon socket out of job containers.
+- For Prometheus, schedule `ic report --prometheus` into a temporary textfile collector file and atomically rename it to a .prom file. Alert on increases of instantcompute_errors_total or prolonged unavailable capacity. The adjacent per-host JSONL files contain reservation, startup and failure events. Apply local log rotation. A zero estimate can mean a missing price. Use actual invoices for savings comparisons.
+
+## Setup shortcuts, forecasts and GPU jobs
+
+From a reviewed checkout, `packaging/install` fetches the pinned Linux or macOS release, checks its SHA-256 digest and installs it under ~/.local/bin. Put that directory on PATH. After preparing your guest image, `packaging/wizard` creates a first configuration interactively. It refuses to overwrite an existing file. For alerts, adapt [these Prometheus rules](../packaging/monitoring/alerts.yml) to your monitoring stack.
+
+Set `start_cost_cents` on matching pools. Run `ic simulate instantcompute-linux-x64 6 --file runner.local.json` to forecast six simultaneous jobs against a fresh UTC allowance. Simulation starts with cold hosts and uses configured reservations. It ignores live quota, current spend, network health and retries. Run `ic report` for local history.
+
+A GPU pool requires a clean InstaBox GPU snapshot with the runner installed, a positive reservation, an account limit and a top-level daily budget. Example pool for a pair of L4s, using an illustrative reservation only
+
+```json
+{"name":"accelerated","label":"instantcompute-pool-gpu-l4-2-x64","gpu":"l4:2","start_cost_cents":200}
+```
+
+Set the parent account's `snapshot` to its snapshot ID. The agent sends the requested GPU type and count, then checks for NVIDIA hardware before registration. Use the exact matching label. Verify supported counts, snapshot compatibility and actual pricing in your account. No paid GPU test has been run.

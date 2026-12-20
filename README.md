@@ -8,11 +8,13 @@
 
 Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489 starts, one more test job fits. At 490, the Action sends the job to `ubuntu-latest`. The CLI leaves an existing machine where it is, so you can still inspect it, download artifacts or delete it.
 
-**Status** · Early release. InstaBox is the first compute adapter. GitHub-hosted runners are available as a CI fallback. The self-managed runner controller is experimental. Automated tests use simulated provider responses.
+**Status** · Docker has run live private GitHub jobs in standalone and coordinated mode. Remote providers are experimental. GitHub-hosted runners remain available through the routing Action.
+
+[Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
 ## Self-hosted runner pools
 
-Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent supports Docker, InstaBox and experimental Podman and Daytona adapters. Daily reservations can span pools and accounts.
+Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent includes Docker, Podman, InstaBox, Boat, E2B and Daytona adapters. Daily reservations can span pools and accounts.
 
 [Set up the agent](docs/capacity.md) · [Mixed configuration](examples/runner.json) · [Provider and API coverage](docs/provider-audit.md)
 

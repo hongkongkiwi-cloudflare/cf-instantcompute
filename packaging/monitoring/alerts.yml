@@ -1,0 +1,16 @@
+groups:
+  - name: instantcompute
+    rules:
+      - alert: InstantComputeRunnerErrors
+        expr: increase(instantcompute_errors_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runner {{ $labels.host }} encountered an error"
+      - alert: InstantComputeMissingMetrics
+        expr: absent(instantcompute_launches_total)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No InstantCompute hosts are reporting"

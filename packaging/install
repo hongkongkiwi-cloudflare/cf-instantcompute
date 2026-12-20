@@ -1,0 +1,31 @@
+#!/bin/sh
+# Fetch one public release and verify its archive before installing the executable.
+set -eu
+version=${1:-v0.2.1}
+case "$version" in v[0-9]* ) ;; *) exit 2;; esac
+case "$version" in *[!v0-9.]*) exit 2;; esac
+case "$(uname -s)" in Darwin) os=macos;; Linux) os=linux;; *) exit 2;; esac
+case "$(uname -m)" in arm64|aarch64) arch=arm64;; x86_64) arch=x64;; *) exit 2;; esac
+asset=ic-$os-$arch.tar.gz
+url=https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases/download/$version
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+dest=${IC_BIN_DIR:-"$HOME/.local/bin"}
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd)
+cd "$tmp"
+for f in SHA256SUMS "$asset"; do
+  curl -fsSL --proto '=https' --proto-redir '=https' "$url/$f" -o "$f"
+done
+expected=$(awk -v f="$asset" '$2==f {print $1}' SHA256SUMS)
+test "${#expected}" = 64
+if command -v sha256sum >/dev/null; then
+  printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -
+else
+  printf '%s  %s\n' "$expected" "$asset" | shasum -a 256 -c -
+fi
+tar -xzf "$asset" ic
+test -f ic && test ! -L ic || exit 1
+install -m 755 ic "$dest/ic.new"
+mv -f "$dest/ic.new" "$dest/ic"
+"$dest/ic" --version
