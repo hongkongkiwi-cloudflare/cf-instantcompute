@@ -7,12 +7,17 @@ pub(super) fn valid_tag(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b".:/_-".contains(&c))
 }
 pub(super) fn command(engine: &str) -> Command {
-    let mut cmd = Command::new(if engine == "apple" {
-        "container"
-    } else {
-        engine
-    });
-    cmd.env_remove("IC_GITLAB_TOKEN")
+    let mut cmd = match engine {
+        "apple" => Command::new("container"),
+        firecracker::ENGINE => firecracker::command(),
+        _ => Command::new(engine),
+    };
+    cmd.env_remove("IC_FORGEJO_RUNNER_JSON")
+        .env_remove("IC_GITEA_RUNNER_JSON")
+        .env_remove("IC_WOODPECKER_SECRET")
+        .env_remove("IC_VIEWER_TOKEN")
+        .env_remove("IC_TOKEN")
+        .env_remove("IC_GITLAB_TOKEN")
         .env_remove("IC_AZURE_PAT")
         .env_remove("IC_BUILDKITE_TOKEN")
         .env_remove("IC_JENKINS_SECRET")
@@ -22,6 +27,9 @@ pub(super) fn command(engine: &str) -> Command {
     cmd
 }
 pub(super) fn inspect(engine: &str, image: &str) -> Result<(String, String)> {
+    if engine == firecracker::ENGINE {
+        firecracker::check()?;
+    }
     let output = command(engine).args(["image", "inspect", image]).output()?;
     ensure!(output.status.success(), "image unavailable on {engine}");
     let v: Value = serde_json::from_slice(&output.stdout)?;
@@ -57,6 +65,10 @@ fn metadata(engine: &str, row: &Value) -> Result<(String, String)> {
 }
 pub(super) fn choose(request: &str, tag: &str) -> Result<(String, String, String)> {
     ensure!(valid_tag(tag), "invalid local image tag");
+    if request == firecracker::ENGINE {
+        let (id, arch) = inspect(request, tag)?;
+        return Ok((request.to_owned(), id, arch));
+    }
     let mut errors = vec![];
     for engine in ["apple", "docker", "podman"] {
         if request != "auto" && request != engine {

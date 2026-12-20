@@ -60,7 +60,7 @@ impl Scheduler {
                 if jobs.contains_key(&name) {
                     return Response::ok("duplicate");
                 }
-                jobs.insert(name, json!({"phase":"waiting","fallback":managed,"queued":now(),"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
+                jobs.insert(name, json!({"phase":"waiting","fallback":managed,"queued":now(),"actor":event["sender"]["login"],"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
             }
             Some("completed") => {
                 jobs.entry(name.clone())
@@ -81,6 +81,7 @@ impl Scheduler {
                             && v["group"].as_u64() == group
                             && v["installation"].as_u64() == install))
                 {
+                    v["finished"] = json!(now());
                     v["conclusion"] = job["conclusion"].clone();
                     v["phase"] = if v["fleet"].is_string() {
                         json!("release")
@@ -128,14 +129,11 @@ impl Scheduler {
             pending = true;
             if !ic_core::managed_label(j["label"].as_str().unwrap_or_default())
                 && j["label"] != "instantcompute-arm64"
-                && self
-                    .charge(j["label"].as_str().unwrap_or_default(), true)
-                    .await?
+                && self.charge(j, true).await?
                 && let Some(choice) = self.choose(pool, &Filter::default(), false).await?
-                && self
-                    .charge(j["label"].as_str().unwrap_or_default(), false)
-                    .await?
+                && self.charge(j, false).await?
             {
+                j["claimed"] = json!(now());
                 j["phase"] = json!("creating");
                 j["account"] = json!(choice.account);
                 j["expires"] = json!(now() + 3600);
@@ -305,6 +303,9 @@ kill -0 "$pid""#;
             .get("fleet_spend")
             .await?
             .unwrap_or(Value::Null);
+        if let Some(m) = spend.as_object_mut() {
+            m.remove("scopes");
+        }
         let log = spend
             .as_object_mut()
             .and_then(|m| m.remove("timestamps"))
@@ -325,9 +326,15 @@ kill -0 "$pid""#;
             .and_then(|s| serde_json::from_str::<Value>(&s.to_string()).ok())
             .and_then(|v| v["daily_cents"].as_u64());
         let paused = self.paused().await?;
-        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"result":j["conclusion"]})).collect();
+        let paused_accounts: Vec<String> = self
+            .state
+            .storage()
+            .get("paused_accounts")
+            .await?
+            .unwrap_or_default();
+        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"]})).collect();
         let mut r = Response::from_json(
-            &json!({"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
@@ -341,13 +348,26 @@ kill -0 "$pid""#;
         let Some(agent) = msg["agent"].as_str().filter(|s| valid_label(s)) else {
             return Response::error("bad agent", 400);
         };
+        if (msg["op"] == "claim" || msg["op"] == "demand")
+            && store
+                .get::<Vec<String>>("paused_accounts")
+                .await?
+                .unwrap_or_default()
+                .iter()
+                .any(|v| msg["account"] == v.as_str())
+        {
+            return Response::from_json(&if msg["op"] == "claim" {
+                Value::Null
+            } else {
+                json!({"waiting":false})
+            });
+        }
         if msg["op"] == "demand" {
             let waiting = !self.paused().await?
                 && jobs.values().any(|j| {
                     j["phase"] == "waiting"
                         && grant.permits(&msg, Some(j))
                         && j["fallback"] == true
-                        && j["label"] == msg["label"]
                         && j["expires"].as_u64().unwrap_or_default() > now()
                 });
             return Response::from_json(&json!({"waiting":waiting}));
@@ -362,23 +382,25 @@ kill -0 "$pid""#;
             {
                 return Response::from_json(&Value::Null);
             }
-            let Some((id, j)) = jobs.iter_mut().find(|(_, j)| {
-                j["phase"] == "waiting"
-                    && grant.permits(&msg, Some(j))
-                    && j["fallback"] == true
-                    && j["label"] == msg["label"]
-                    && j["expires"].as_u64().unwrap_or_default() > now()
-            }) else {
+            let Some((id, j)) = jobs
+                .iter_mut()
+                .filter(|(_, j)| {
+                    j["phase"] == "waiting"
+                        && grant.permits(&msg, Some(j))
+                        && j["fallback"] == true
+                        && j["expires"].as_u64().unwrap_or_default() > now()
+                })
+                .min_by_key(|(_, j)| j["queued"].as_u64())
+            else {
                 return Response::from_json(&Value::Null);
             };
             // Reserve before exposing the claim. Failed handoffs stay charged.
-            if !self
-                .charge(j["label"].as_str().unwrap_or_default(), false)
-                .await?
-            {
+            if !self.charge(j, false).await? {
                 return Response::from_json(&Value::Null);
             }
             let reply = json!({"id":id});
+            j["route"] = msg["label"].clone();
+            j["claimed"] = json!(now());
             j["phase"] = json!("claimed");
             j["account"] = json!(account);
             j["fleet"] = json!(agent);
@@ -392,7 +414,7 @@ kill -0 "$pid""#;
         };
         if !grant.permits(&msg, Some(j))
             || j["account"] != msg["account"]
-            || j["label"] != msg["label"]
+            || j.get("route").unwrap_or(&j["label"]) != &msg["label"]
         {
             return Response::error("job outside grant", 403);
         }

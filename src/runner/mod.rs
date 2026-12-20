@@ -7,10 +7,41 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod billing;
+#[derive(schemars::JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Admission {
+    min_available_memory_mib: Option<u64>,
+    min_free_disk_mib: Option<u64>,
+    max_load_one: Option<u32>,
+}
+impl Admission {
+    fn allows(&self) -> Result<bool> {
+        if let Some(limit) = self.max_load_one {
+            ensure!(!cfg!(windows), "load average unavailable on Windows");
+            if sysinfo::System::load_average().one >= f64::from(limit) {
+                return Ok(false);
+            }
+        }
+        if let Some(min) = self.min_available_memory_mib {
+            let mut sys = sysinfo::System::new();
+            sys.refresh_memory();
+            if sys.available_memory() / 1048576 < min {
+                return Ok(false);
+            }
+        }
+        if let Some(min) = self.min_free_disk_mib
+            && fs2::available_space(env::current_dir()?)? / 1048576 < min
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
 pub mod ci;
 pub use billing::reconcile;
 mod daytona;
 mod direct;
+mod firecracker;
 mod guest;
 mod inventory;
 mod local;
@@ -20,9 +51,10 @@ pub mod quotas;
 mod sandbox;
 pub use ops::{add, init, providers, report, set_limits, simulate};
 
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    admission: Option<Admission>,
     agent: String,
     #[serde(default)]
     pooling_approved: bool,
@@ -32,7 +64,7 @@ struct Config {
     daily_budget_cents: Option<u64>,
     accounts: Vec<Source>,
 }
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
     quota_scope: Option<String>,
@@ -43,6 +75,7 @@ struct Source {
     key_env: Option<String>,
     daily_limit: Option<u32>,
     #[serde(default)]
+    #[schemars(with = "BTreeMap<String,u32>")]
     start_limits: StartLimits,
     #[serde(default)]
     reserve: u32,
@@ -54,9 +87,13 @@ fn empty_limits(l: &StartLimits) -> bool {
 fn one() -> usize {
     1
 }
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
+    #[serde(default)]
+    priority: i32,
+    #[serde(default = "one")]
+    weight: usize,
     name: String,
     label: String,
     #[serde(default = "one")]
@@ -78,6 +115,10 @@ struct Spec {
 }
 #[derive(Serialize)]
 struct Host {
+    #[serde(skip)]
+    priority: i32,
+    #[serde(skip)]
+    weight: usize,
     provider: String,
     snapshot: Option<String>,
     start_cost_cents: Option<u64>,
@@ -103,7 +144,7 @@ struct Host {
     accept_windows_license: bool,
     shared: Option<Shared>,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(schemars::JsonSchema, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
     slots: usize,
@@ -189,9 +230,9 @@ impl Config {
             ensure!(
                 self.accounts.iter().all(|a| matches!(
                     a.provider.as_str(),
-                    "apple" | "docker" | "podman"
+                    "apple" | "docker" | "podman" | "firecracker"
                 ) && a.key_env.is_none()),
-                "local-only configuration permits only Apple container, Docker and Podman"
+                "local-only configuration permits only Apple container, Docker, Podman and Firecracker"
             );
         }
         let mut hosts = vec![];
@@ -210,7 +251,7 @@ impl Config {
                 "duplicate account or local engine"
             );
             match a.provider.as_str() {
-                "apple" | "docker" | "podman" => ensure!(
+                "apple" | "docker" | "podman" | "firecracker" => ensure!(
                     a.key_env.is_none()
                         && a.reserve == 0
                         && a.snapshot.as_deref().is_none_or(local::valid_tag),
@@ -226,6 +267,12 @@ impl Config {
                 _ => anyhow::bail!("unknown provider"),
             }
             for p in &a.pools {
+                ensure!(
+                    !p.label
+                        .starts_with("instantcompute-shared-pool-firecracker-")
+                        || a.provider == firecracker::ENGINE,
+                    "reserved Firecracker label requires Kata Firecracker"
+                );
                 if let Some(gpu) = &p.gpu {
                     let (model, count) = gpu.split_once(':').unwrap_or((gpu, "1"));
                     ensure!(
@@ -265,6 +312,7 @@ impl Config {
                     safe_id(&p.name)
                         && p.name.len() <= 24
                         && (managed_label(&p.label) || p.label == "instantcompute")
+                        && (1..=1000).contains(&p.weight)
                         && (1..=16).contains(&p.max_hosts),
                     "invalid pool, label or max_hosts"
                 );
@@ -279,6 +327,8 @@ impl Config {
                         "duplicate pool or too many hosts"
                     );
                     let h = Host {
+                        priority: p.priority,
+                        weight: p.weight,
                         idle_seconds: p.idle_seconds,
                         vcpus: p.vcpus,
                         memory_mib: p.memory_mib,
@@ -401,6 +451,7 @@ impl Host {
     }
 }
 struct Controller<'a> {
+    admission: Option<&'a Admission>,
     client: Client,
     url: reqwest::Url,
     token: String,
@@ -522,7 +573,7 @@ impl Controller<'_> {
         if !waiting {
             return Ok(false);
         }
-        if self.cooling()? {
+        if self.cooling()? || (self.admission.is_some_and(|a| !a.allows().unwrap_or(false))) {
             return Ok(false);
         }
         let guard = lock(&self.budget)?;
@@ -686,6 +737,7 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
             .open(journal.with_extension("lock"))?;
         fs2::FileExt::try_lock_exclusive(&guard).context("account already managed")?;
         let controller = Controller {
+            admission: cfg.admission.as_ref(),
             direct: direct.as_ref(),
             spending: cfg
                 .daily_budget_cents
@@ -728,6 +780,48 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
             });
         }
     });
+    Ok(())
+}
+
+pub fn schema() -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&schemars::schema_for!(Config))?
+    );
+    Ok(())
+}
+
+pub fn logs(path: &Path, tail: usize) -> Result<()> {
+    use std::io::BufRead;
+    ensure!(tail <= 10000, "tail exceeds 10000");
+    let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
+    for h in cfg.hosts()? {
+        let p = path.with_extension(format!("{}.runner-state.jsonl", h.name));
+        if !p.try_exists()? {
+            continue;
+        }
+        let mut lines = std::collections::VecDeque::new();
+        for line in std::io::BufReader::new(fs::File::open(p)?).lines() {
+            lines.push_back(line?);
+            if lines.len() > tail {
+                lines.pop_front();
+            }
+        }
+        for line in lines {
+            println!("{}", serde_json::from_str::<Value>(&line)?);
+        }
+    }
+    Ok(())
+}
+pub fn copy_config(path: &Path, out: Option<&Path>) -> Result<()> {
+    let raw = fs::read(path)?;
+    serde_json::from_slice::<Config>(&raw)?.hosts()?;
+    let data = serde_json::to_string_pretty(&serde_json::from_slice::<Value>(&raw)?)?;
+    if let Some(out) = out {
+        fs::File::create_new(out)?.write_all(data.as_bytes())?
+    } else {
+        println!("{data}")
+    }
     Ok(())
 }
 
@@ -870,6 +964,7 @@ mod tests {
     }
     fn controller(host: &Host) -> Controller<'_> {
         Controller {
+            admission: None,
             client: Client::new(),
             url: reqwest::Url::parse("https://example.invalid").unwrap(),
             token: String::new(),

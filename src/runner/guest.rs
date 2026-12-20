@@ -201,7 +201,9 @@ impl Controller<'_> {
         }
         ensure!(self.host.key_env.is_none(), "missing remote host");
         let mut engine = local::command(&self.host.provider);
-        if self.host.provider == "apple" && args[0] == "exec" {
+        if self.host.provider == firecracker::ENGINE && args[0] == "run" {
+            firecracker::launch(&mut engine, args);
+        } else if self.host.provider == "apple" && args[0] == "exec" {
             engine
                 .args(["exec", "--user", "1000:1000"])
                 .args(&args[1..]);

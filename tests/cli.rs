@@ -304,3 +304,40 @@ fn optional_windows_are_merged_and_can_be_cleared() {
     assert_eq!(report()["start_windows"], serde_json::json!([]));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn firecracker_pool_requires_explicit_engine_and_rejects_substitution() {
+    let path = std::env::temp_dir().join(format!("ic-fc-{}.json", std::process::id()));
+    let mut config = serde_json::json!({"agent":"test","local_only":true,"accounts":[{"provider":"firecracker","name":"vm","pools":[{"name":"build","label":"instantcompute-shared-pool-firecracker-x64","shared":{"slots":1,"image":format!("sha256:{}","a".repeat(64))}}]}]});
+    let check = |v: &serde_json::Value| {
+        std::fs::write(&path, v.to_string()).unwrap();
+        ic().arg("runner")
+            .arg(&path)
+            .arg("--check")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(check(&config));
+    for engine in ["apple", "docker", "podman"] {
+        config["accounts"][0]["provider"] = engine.into();
+        assert!(!check(&config));
+    }
+    config["accounts"][0]["provider"] = "firecracker".into();
+    config["accounts"][0]["pools"][0]["weight"] = 0.into();
+    assert!(!check(&config));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn operator_tools_do_not_require_network() {
+    let schema = ic().arg("schema").output().unwrap();
+    assert!(schema.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    assert_eq!(data["additionalProperties"], false);
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let output = ic().args(["completions", shell]).output().unwrap();
+        assert!(output.status.success() && !output.stdout.is_empty());
+    }
+}

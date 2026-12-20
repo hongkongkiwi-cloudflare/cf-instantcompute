@@ -17,3 +17,4 @@ hex = "0.4"
 rsa = { version = "0.9", default-features = false, features = ["sha2","pem"] }
 getrandom = { version = "0.2", features = ["js"] }
 base64 = "0.22"
+serde = { version = "1", features = ["derive"] }

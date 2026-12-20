@@ -12,7 +12,18 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
+## Choose an execution environment
+
+| Need | Start here |
+| --- | --- |
+| Local Linux jobs with Apple container, Docker or Podman | [First local job](docs/operations.md#first-local-job) |
+| A Linux microVM for each job | [Experimental Firecracker backend using Kata and KVM](docs/firecracker.md) |
+| Shared queues, per-source priorities, rolling limits and dashboard controls | [Coordinator operations](docs/coordination.md) |
+| Provider capabilities and verification status | [Coverage matrix](docs/provider-audit.md) |
+
 ## GitLab, Azure Pipelines and other CI systems
+
+[CI client setup](docs/ci.md) also covers experimental Forgejo, Gitea and Woodpecker sessions.
 
 To start without a cloud account, [check the runner clients locally](docs/ci.md#test-without-ci-accounts). Use `ic init --local-only` to restrict a native runner file to Apple container, Docker and Podman. The wizard enables this when you select a local engine.
 

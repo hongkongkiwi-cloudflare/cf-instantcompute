@@ -62,13 +62,24 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
                 "ADMIN_TOKEN"
             };
             let header = req.headers().get("Authorization")?.unwrap_or_default();
-            if !env.secret(key).is_ok_and(|s| {
-                if key == "FLEET_TOKEN" {
-                    policy::Grant::authenticate(&s.to_string(), &header).is_some()
-                } else {
-                    s.to_string().len() >= 32 && header == format!("Bearer {s}")
-                }
-            }) {
+            let viewer = key == "ADMIN_TOKEN"
+                && req
+                    .headers()
+                    .get("X-IC-Action")?
+                    .unwrap_or_default()
+                    .is_empty()
+                && env
+                    .secret("VIEWER_TOKEN")
+                    .is_ok_and(|s| s.to_string().len() >= 32 && header == format!("Bearer {s}"));
+            if !viewer
+                && !env.secret(key).is_ok_and(|s| {
+                    if key == "FLEET_TOKEN" {
+                        policy::Grant::authenticate(&s.to_string(), &header).is_some()
+                    } else {
+                        s.to_string().len() >= 32 && header == format!("Bearer {s}")
+                    }
+                })
+            {
                 return Response::error("unauthorized", 401);
             }
         }
@@ -197,6 +208,21 @@ impl DurableObject for Scheduler {
                         .await?
                 }
                 "" => {}
+                a if a.starts_with("pause/") || a.starts_with("resume/") => {
+                    let (op, name) = a.split_once('/').unwrap();
+                    if !valid_label(name) {
+                        return Response::error("invalid fleet account", 400);
+                    }
+                    let store = self.state.storage();
+                    let mut paused: std::collections::BTreeSet<String> =
+                        store.get("paused_accounts").await?.unwrap_or_default();
+                    if op == "pause" {
+                        paused.insert(name.into());
+                    } else {
+                        paused.remove(name);
+                    }
+                    store.put("paused_accounts", paused).await?;
+                }
                 _ => return Response::error("invalid action", 400),
             }
             return self.report(&pool).await;

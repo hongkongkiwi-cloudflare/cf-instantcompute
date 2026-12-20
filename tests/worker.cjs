@@ -48,6 +48,7 @@ const mf = new Miniflare({
     ADMIN_TOKEN: "x".repeat(32),
     FLEET_START_LIMITS: JSON.stringify({"3600":6}),
     FLEET_BUDGET: JSON.stringify({daily_cents:60,labels:{"instantcompute-medium":10,"instantcompute-macos-arm64":10,"instantcompute-windows-x64":10,"instantcompute-shared-linux-x64":10}}),
+    VIEWER_TOKEN: "v".repeat(32),
     FLEET_TOKEN: "y".repeat(32),
     GH_TARGETS: JSON.stringify({"org/repo":{id:7}}),
     GH_APP_ID: "123",
@@ -188,7 +189,12 @@ async function main() {
   assert.equal(await webhook("queued",7,true,301,"instantcompute-shared-linux-x64"),"accepted");
   const exhausted=await api("fleet","y".repeat(32),{op:"claim",agent:"new",account:"other",label:"instantcompute-shared-linux-x64"});
   assert.equal(await exhausted.json(),null);
+  assert.equal((await api("admin","v".repeat(32))).status,200);
+  assert.equal((await mf.dispatchFetch("https://ic/admin",{method:"POST",headers:{Authorization:"Bearer "+"v".repeat(32),"X-IC-Action":"pause"}})).status,401);
   const control=action=>mf.dispatchFetch('https://ic/admin',{method:'POST',headers:{Authorization:'Bearer '+'x'.repeat(32),'X-IC-Action':action}});
+  assert.deepEqual((await (await control("pause/test")).json()).paused_accounts,["test"]);
+  assert.equal((await api("fleet","y".repeat(32),{op:"demand",account:"test",agent:"agent1",label:"instantcompute-shared-linux-x64"})).status,200);
+  assert.deepEqual((await (await control("resume/test")).json()).paused_accounts,[]);
   assert.equal((await control("invalid")).status,400);
   assert.equal((await (await control("pause")).json()).paused,true);
   assert.equal(await (await preview(oidc("https://ic"))).json(),null);

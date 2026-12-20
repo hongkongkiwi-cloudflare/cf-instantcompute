@@ -116,3 +116,15 @@ ic ci --file ci.local.json jenkins --url https://jenkins.example.org --node ephe
 Buildkite needs Git and [buildkite-agent](https://buildkite.com/docs/agent/cli/reference/start) on PATH and a writable temporary directory. It disconnects after one job or 120 idle seconds. Jenkins needs Java and a reviewed controller-compatible agent at /opt/jenkins/agent.jar. Configure a dedicated one-executor inbound node with WebSocket access and controller-side single-use retention. The launcher runs until the controller disconnects or the guest expires. It cannot enforce single-use retention itself. Use a separate node name and secret per concurrent agent.
 
 For pipeline steps on existing trusted executors, see [Buildkite](../examples/buildkite.yml) and [Jenkins](../examples/Jenkinsfile). Both use the committed checkout and a separately configured local guest pool.
+
+## Additional experimental clients
+
+Install the native client and Git in your own pinned image. Run only trusted jobs. All three clients execute directly inside the disposable guest. Workflow code can access the agent's own files or environment. Restrict the identity and network accordingly.
+
+| Command after `ic ci --file ci.local.json` | Required input | Session |
+| --- | --- | --- |
+| `forgejo` | `IC_FORGEJO_RUNNER_JSON` containing a registered HTTPS `.runner` identity | [Forgejo runner](https://forgejo.org/docs/latest/admin/actions/installation/binary/) daemon |
+| `gitea` | `IC_GITEA_RUNNER_JSON` containing a registered HTTPS `.runner` identity | [Gitea act_runner](https://docs.gitea.com/runner/0/) daemon |
+| `woodpecker --server ci.example.org:9000` | `IC_WOODPECKER_SECRET` | [Woodpecker agent](https://woodpecker-ci.org/docs/administration/configuration/agent) with TLS and one workflow |
+
+Use a separate restricted registration for each simultaneous daemon and host execution labels. The two Actions-compatible daemons can receive multiple jobs before the guest expires. Registration, server-side expiry and revocation remain operator responsibilities. The adapter passes credentials through stdin. Test client availability with `ic ci --file ci.local.json check forgejo gitea woodpecker`. These integrations still need validation against real servers.

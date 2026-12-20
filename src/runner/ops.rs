@@ -15,10 +15,16 @@ struct Stats {
 fn backoff(errors: u32) -> u64 {
     (60 << errors.saturating_sub(1).min(4)).min(900)
 }
-fn rank<'a>(host: &'a Host, s: &State, stats: &Stats) -> (bool, u64, u64, &'a str) {
+fn rank<'a>(
+    host: &'a Host,
+    s: &State,
+    stats: &Stats,
+) -> (bool, std::cmp::Reverse<i32>, u64, u128, u64, &'a str) {
     (
         s.machine.is_none(),
+        std::cmp::Reverse(host.priority),
         host.start_cost_cents.unwrap_or(u64::MAX),
+        (u128::from(stats.reservations) * 1_000_000) / host.weight as u128,
         stats.boot_seconds.checked_div(stats.started).unwrap_or(0),
         &host.name,
     )
@@ -180,6 +186,7 @@ pub fn providers() {
             "dedicated/shared",
         ),
         ("apple", "linux-arm64", "shared"),
+        ("firecracker", "linux-x64 linux-arm64", "Kata/KVM"),
         ("docker", "linux-x64 linux-arm64", "shared"),
         ("podman", "linux-x64 linux-arm64", "shared"),
         ("boat", "linux-x64", "snapshot"),
@@ -241,11 +248,19 @@ pub fn add(
         ensure!(provider == "instabox", "guest platform requires InstaBox");
         account["pools"][0] = json!({"name":"default","label":format!("instantcompute-{platform}"),"accept_windows_license":windows,"accept_24h_minimum":mac});
     }
-    if matches!(provider, "auto" | "apple" | "docker" | "podman") {
+    if matches!(
+        provider,
+        "auto" | "apple" | "docker" | "podman" | "firecracker"
+    ) {
         let (engine, id, suffix) = local::choose(provider, snapshot.unwrap_or(local::TAG))?;
         println!("Selected {engine} ({suffix})");
+        let class = if engine == firecracker::ENGINE {
+            "pool-firecracker"
+        } else {
+            "linux"
+        };
         account["provider"] = json!(engine);
-        account["pools"][0] = json!({"name":"tests","label":format!("instantcompute-shared-linux-{suffix}"),"shared":{"slots":1,"image":id}});
+        account["pools"][0] = json!({"name":"tests","label":format!("instantcompute-shared-{class}-{suffix}"),"shared":{"slots":1,"image":id}});
     }
     v["accounts"]
         .as_array_mut()
@@ -330,6 +345,23 @@ mod tests {
             [1, 2, 3, 4, 5, u32::MAX].map(backoff),
             [60, 120, 240, 480, 900, 900]
         );
+    }
+    #[test]
+    fn priority_then_weighted_fairness() {
+        let config: Config =
+            serde_json::from_str(include_str!("../../examples/runner.json")).unwrap();
+        let mut h = config.hosts().unwrap();
+        let state = State::default();
+        let stats = Stats {
+            reservations: 10,
+            ..Stats::default()
+        };
+        h[0].start_cost_cents = None;
+        h[1].start_cost_cents = None;
+        h[1].weight = 2;
+        assert!(rank(&h[1], &state, &stats) < rank(&h[0], &state, &stats));
+        h[0].priority = 1;
+        assert!(rank(&h[0], &state, &stats) < rank(&h[1], &state, &stats));
     }
     #[test]
     fn reuse_then_price_then_latency() {

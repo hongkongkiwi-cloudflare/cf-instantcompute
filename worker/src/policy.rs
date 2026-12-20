@@ -21,18 +21,87 @@ impl Grant {
         Some(Self(Some(Value::Array(rules.clone()))))
     }
     pub fn permits(&self, msg: &Value, job: Option<&Value>) -> bool {
-        let Some(rules) = &self.0 else { return true };
+        let Some(rules) = &self.0 else {
+            return job.is_none_or(|j| j["label"] == msg["label"]);
+        };
         rules.as_array().is_some_and(|rules| {
             rules.iter().any(|r| {
                 ["agent", "account", "label", "repo"]
                     .iter()
                     .all(|k| r[k].as_str().is_some_and(|v| !v.is_empty()))
                     && ["agent", "account", "label"].iter().all(|k| r[k] == msg[k])
-                    && job.is_none_or(|j| r["repo"] == j["repo"] && r["label"] == j["label"])
+                    && job.is_none_or(|j| {
+                        r["repo"] == j["repo"]
+                            && (r["label"] == j["label"]
+                                || (r["allow_arm64_fallback"] == true
+                                    && j["label"] == "instantcompute-linux-arm64"
+                                    && matches!(
+                                        r["label"].as_str(),
+                                        Some(
+                                            "instantcompute-arm64"
+                                                | "instantcompute-shared-linux-arm64"
+                                        )
+                                    )))
+                    })
             })
         })
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    concurrent: Option<usize>,
+    #[serde(default)]
+    starts: StartLimits,
+}
+fn matches_scope(key: &str, j: &Value) -> bool {
+    let repo = j["repo"].as_str().unwrap_or_default();
+    match key.split_once('/') {
+        Some(("repo", v)) => v == repo,
+        Some(("org", v)) => repo.split('/').next() == Some(v),
+        Some(("label", v)) => j["label"] == v,
+        Some(("user", v)) => j["actor"] == v,
+        _ => key == "fleet",
+    }
+}
+fn scoped<'a>(
+    rules: &std::collections::BTreeMap<String, Scope>,
+    previous: &Value,
+    job: &Value,
+    jobs: impl Iterator<Item = &'a Value> + Clone,
+    t: u64,
+) -> Option<Value> {
+    let mut next = json!({});
+    for (key, rule) in rules {
+        if !(key == "fleet"
+            || matches!(key.split_once('/'),Some(("repo"|"org"|"user"|"label",v)) if !v.is_empty()))
+            || !rule.starts.valid()
+        {
+            return None;
+        }
+        let mut log: Vec<u64> = match previous.get(key) {
+            Some(v) => serde_json::from_value(v.clone()).ok()?,
+            None => vec![],
+        };
+        if matches_scope(key, job) {
+            if rule.concurrent.is_some_and(|n| {
+                jobs.clone()
+                    .filter(|j| {
+                        matches_scope(key, j) && j["phase"] != "waiting" && j["phase"] != "done"
+                    })
+                    .count()
+                    >= n
+            }) || !rule.starts.allows(&log, t)
+            {
+                return None;
+            }
+            rule.starts.record(&mut log, t);
+        }
+        next[key] = json!(log);
+    }
+    Some(next)
+}
+
 fn debit(policy: &Value, ledger: &Value, label: &str, day: u64) -> Option<Value> {
     let limit = policy["daily_cents"].as_u64()?;
     let cost = if policy["free_labels"]
@@ -77,13 +146,15 @@ impl Scheduler {
             .await?
             .unwrap_or(false))
     }
-    pub(super) async fn charge(&self, label: &str, preview: bool) -> Result<bool> {
+    pub(super) async fn charge(&self, job: &Value, preview: bool) -> Result<bool> {
+        let label = job["label"].as_str().unwrap_or_default();
         if self.paused().await? {
             return Ok(false);
         }
         let raw = self.env.var("FLEET_BUDGET").ok();
         let rates = self.env.var("FLEET_START_LIMITS").ok();
-        if raw.is_none() && rates.is_none() {
+        let scopes = self.env.var("FLEET_SCOPES").ok();
+        if scopes.is_none() && raw.is_none() && rates.is_none() {
             return Ok(true);
         }
         let store = self.state.storage();
@@ -110,6 +181,16 @@ impl Scheduler {
             limits.record(&mut log, t);
             next["timestamps"] = json!(log);
         }
+        if let Some(scopes) = scopes {
+            let rules: std::collections::BTreeMap<String, Scope> =
+                serde_json::from_str(&scopes.to_string())?;
+            let jobs: std::collections::BTreeMap<String, Value> =
+                store.get("jobs").await?.unwrap_or_default();
+            let Some(log) = scoped(&rules, &ledger["scopes"], job, jobs.values(), t) else {
+                return Ok(false);
+            };
+            next["scopes"] = log;
+        }
         if !preview {
             store.put("fleet_spend", next).await?;
         }
@@ -119,6 +200,32 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_rate_and_concurrency() {
+        let rules = serde_json::from_value(
+            json!({"org/a":{"concurrent":1},"repo/a/b":{"starts":{"604800":1}}}),
+        )
+        .unwrap();
+        let j = json!({"repo":"a/b","phase":"running"});
+        assert!(scoped(&rules, &Value::Null, &j, [&j].into_iter(), 10).is_none());
+        let log = scoped(&rules, &Value::Null, &j, std::iter::empty(), 10).unwrap();
+        assert!(scoped(&rules, &log, &j, std::iter::empty(), 11).is_none());
+        assert!(scoped(&rules, &log, &j, std::iter::empty(), 604810).is_some());
+    }
+    #[test]
+    fn fallback_requires_exact_grant() {
+        let mut msg =
+            json!({"agent":"a","account":"x","label":"instantcompute-arm64","repo":"o/r"});
+        let job = json!({"repo":"o/r","label":"instantcompute-linux-arm64"});
+        assert!(!Grant(Some(json!([msg]))).permits(&msg, Some(&job)));
+        msg["allow_arm64_fallback"] = json!(true);
+        let grant = Grant(Some(json!([msg])));
+        assert!(grant.permits(&msg, Some(&job)));
+        assert!(!grant.permits(
+            &msg,
+            Some(&json!({"repo":"o/other","label":"instantcompute-linux-arm64"}))
+        ));
+    }
     #[test]
     fn restricted_bearer_requires_one_complete_rule() {
         let key = "a".repeat(40);

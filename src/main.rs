@@ -1,3 +1,4 @@
+mod control;
 mod fleet;
 mod github;
 mod runner;
@@ -112,6 +113,32 @@ enum ProviderCmd {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Fetch recent coordinator jobs as JSON
+    Jobs,
+    /// Watch the coordinator in a terminal
+    Dashboard,
+    /// Pause, resume or drain admissions. An account targets fleet claims only.
+    Control {
+        operation: control::Operation,
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Print the most recent local runner events
+    Logs {
+        file: PathBuf,
+        #[arg(long, default_value_t = 50)]
+        tail: usize,
+    },
+    /// Validate and export a runner configuration, or import into a new file
+    Config {
+        file: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Print the JSON Schema for runner configurations
+    Schema,
+    /// Generate shell completions
+    Completions { shell: clap_complete::Shell },
     /// Initialize a new runner configuration
     Init {
         #[arg(default_value = "runner.local.json")]
@@ -534,6 +561,29 @@ fn main() -> Result<std::process::ExitCode> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let code = match &cli.command {
+        Cmd::Jobs | Cmd::Dashboard => {
+            control::jobs(&cli, &c, matches!(cli.command, Cmd::Dashboard))?
+        }
+        Cmd::Control { operation, source } => {
+            control::change(&cli, &c, *operation, source.as_deref())?
+        }
+        Cmd::Logs { file, tail } => {
+            runner::logs(file, *tail)?;
+            0
+        }
+        Cmd::Config { file, output } => {
+            runner::copy_config(file, output.as_deref())?;
+            0
+        }
+        Cmd::Schema => {
+            runner::schema()?;
+            0
+        }
+        Cmd::Completions { shell } => {
+            use clap::CommandFactory;
+            clap_complete::generate(*shell, &mut Cli::command(), "ic", &mut std::io::stdout());
+            0
+        }
         Cmd::Service { action } => service(action)?,
         Cmd::Setup {
             wrangler_config,

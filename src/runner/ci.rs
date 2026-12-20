@@ -9,10 +9,16 @@ pub enum ClientKind {
     Azure,
     Buildkite,
     Jenkins,
+    Forgejo,
+    Gitea,
+    Woodpecker,
 }
 impl ClientKind {
     fn command(self) -> &'static str {
         match self {
+            Self::Forgejo => "forgejo-runner --version",
+            Self::Gitea => "act_runner --version",
+            Self::Woodpecker => "woodpecker-agent --version",
             Self::Github => "/opt/actions-runner/bin/Runner.Listener --version",
             Self::Gitlab => "gitlab-runner --version",
             Self::Azure => "/opt/azp/bin/Agent.Listener --version",
@@ -34,6 +40,15 @@ pub enum Task {
         checkout: bool,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+    /// Start an isolated Forgejo daemon with IC_FORGEJO_RUNNER_JSON
+    Forgejo,
+    /// Start an isolated Gitea daemon with IC_GITEA_RUNNER_JSON
+    Gitea,
+    /// Run a trusted single workflow with IC_WOODPECKER_SECRET
+    Woodpecker {
+        #[arg(long)]
+        server: String,
     },
     /// Run one trusted Buildkite job in a dedicated queue
     Buildkite {
@@ -67,6 +82,9 @@ impl Task {
         match self {
             Self::Run { .. } => "command -v tar",
             Self::Check { .. } => "command -v sh",
+            Self::Forgejo => "command -v forgejo-runner && command -v git",
+            Self::Gitea => "command -v act_runner && command -v git",
+            Self::Woodpecker { .. } => "command -v woodpecker-agent && command -v git",
             Self::Buildkite { .. } => "command -v buildkite-agent && command -v git",
             Self::Jenkins { .. } => "command -v java && test -r /opt/jenkins/agent.jar",
             Self::Gitlab { .. } => "command -v gitlab-runner && command -v bash",
@@ -78,6 +96,36 @@ impl Task {
     fn credential(&self) -> Result<String> {
         let key = match self {
             Self::Run { .. } | Self::Check { .. } => return Ok(String::new()),
+            Self::Forgejo | Self::Gitea => {
+                let key = if matches!(self, Self::Forgejo) {
+                    "IC_FORGEJO_RUNNER_JSON"
+                } else {
+                    "IC_GITEA_RUNNER_JSON"
+                };
+                let v: Value =
+                    serde_json::from_str(&env::var(key).with_context(|| format!("set {key}"))?)
+                        .context("invalid runner JSON")?;
+                ensure!(
+                    v["address"]
+                        .as_str()
+                        .is_some_and(|s| reqwest::Url::parse(s).is_ok_and(|u| u.scheme()
+                            == "https"
+                            && u.host().is_some()
+                            && u.username().is_empty()
+                            && u.password().is_none()))
+                        && v["token"].as_str().is_some_and(|s| !s.is_empty()),
+                    "expected HTTPS runner identity"
+                );
+                return Ok(v.to_string());
+            }
+            Self::Woodpecker { server } => {
+                let (host, port) = server.split_once(':').context("expected hostname:port")?;
+                ensure!(
+                    valid_label(host) && port.parse::<u16>().is_ok_and(|p| p > 0),
+                    "invalid Woodpecker server"
+                );
+                "IC_WOODPECKER_SECRET"
+            }
             Self::Buildkite { queue } => {
                 ensure!(safe_id(queue), "invalid Buildkite queue");
                 "IC_BUILDKITE_TOKEN"
@@ -189,6 +237,19 @@ echo 'Guest checks passed'
                 }
                 Ok(exit(cmd.args(command).stdin(Stdio::null()).status()?))
             }
+            Task::Forgejo|Task::Gitea=>self.pipe_token(token,r#"umask 077
+cd "$(mktemp -d)"
+cat > .runner
+if [ "$1" = forgejo-runner ]; then
+  forgejo-runner generate-config > config.yml
+  exec forgejo-runner -c config.yml daemon
+fi
+exec act_runner daemon"#,&[if matches!(task,Task::Forgejo){"forgejo-runner"}else{"act_runner"}]),
+            Task::Woodpecker{server}=>self.pipe_token(token,r#"umask 077
+cd "$(mktemp -d)"
+WOODPECKER_AGENT_SECRET=$(cat)
+export WOODPECKER_AGENT_SECRET WOODPECKER_SERVER="$1" WOODPECKER_GRPC_SECURE=true WOODPECKER_BACKEND=local WOODPECKER_AGENT_SINGLE_WORKFLOW=true WOODPECKER_MAX_WORKFLOWS=1
+exec woodpecker-agent"#,&[server]),
             Task::Buildkite{queue} => self.pipe_token(token,r#"cd /tmp
 BUILDKITE_AGENT_TOKEN=$(cat); export BUILDKITE_AGENT_TOKEN
 exec buildkite-agent start --name "$1" --tags "queue=$2" --build-path /tmp/builds --disconnect-after-job --disconnect-after-idle-timeout 120"#,&[&self.name,queue]),
@@ -286,6 +347,9 @@ fn try_slot(p: &Path, slots: usize) -> Result<Option<(fs::File, PathBuf)>> {
 pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Result<i32> {
     let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
     let hosts = cfg.hosts()?;
+    if let Some(a) = &cfg.admission {
+        ensure!(a.allows()?, "host resource threshold reached");
+    }
     let token = task.credential()?;
     let mut capped = vec![];
     for h in hosts
@@ -312,6 +376,7 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
             continue;
         };
         let c = Controller {
+            admission: None,
             client: client.clone(),
             url: reqwest::Url::parse("https://localhost")?,
             agent: &cfg.agent,
