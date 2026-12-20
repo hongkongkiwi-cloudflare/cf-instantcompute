@@ -304,14 +304,16 @@ fn read<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T> {
 fn save<T: serde::Serialize>(p: &Path, v: &T) -> Result<()> {
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
-    Ok(fs::rename(tmp, p)?)
+    fs::rename(tmp, p).context("replace journal")
 }
 fn lock(path: &Path) -> Result<fs::File> {
     let f = fs::File::options()
         .create(true)
-        .append(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
         .open(path.with_extension("lock"))?;
-    fs2::FileExt::lock_exclusive(&f)?;
+    fs2::FileExt::lock_exclusive(&f).context("lock journal for update")?;
     Ok(f)
 }
 fn key(a: &Account) -> Result<String> {

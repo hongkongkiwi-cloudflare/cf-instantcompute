@@ -887,7 +887,9 @@ pub fn run(path: &Path, origin: Option<&str>, check: bool, drain: bool) -> Resul
         let journal = path.with_extension(format!("{}.runner-state.json", host.name));
         let guard = fs::File::options()
             .create(true)
-            .append(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(journal.with_extension("lock"))?;
         fs2::FileExt::try_lock_exclusive(&guard).context("account already managed")?;
         let controller = Controller {
@@ -1084,10 +1086,10 @@ mod tests {
                 }
                 seen
             });
-            let result = c.step(false);
+            let result = c.step(false).context("handoff on warm host");
             let after: State = read(&c.journal)?;
             let budget: Budget = read(&c.budget)?;
-            fs::remove_dir_all(tmp)?;
+            fs::remove_dir_all(tmp).context("remove mock host journals")?;
             assert_eq!(budget.used, 10);
             assert_eq!(after.machine.as_deref(), Some("warm"));
             if fail_cleanup {

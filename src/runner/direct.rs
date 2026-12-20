@@ -22,7 +22,9 @@ impl Direct {
         let path = path.with_extension("runner-claims.json");
         let guard = fs::File::options()
             .create(true)
-            .append(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(path.with_extension("lock"))?;
         fs2::FileExt::try_lock_exclusive(&guard)?;
         let info: Value = client

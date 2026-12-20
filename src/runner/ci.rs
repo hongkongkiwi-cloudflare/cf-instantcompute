@@ -334,7 +334,9 @@ fn try_slot(p: &Path, slots: usize) -> Result<Option<(fs::File, PathBuf)>> {
     for n in 0..slots {
         let file = fs::OpenOptions::new()
             .create(true)
-            .append(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(p.with_extension(format!("slot-{n}.lock")))?;
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => return Ok(Some((file, p.with_extension(format!("slot-{n}.json"))))),
@@ -359,7 +361,9 @@ pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Re
         let journal = path.with_extension(format!("{}.runner-state.json", h.name));
         let guard = fs::OpenOptions::new()
             .create(true)
-            .append(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(journal.with_extension("lock"))?;
         if fs2::FileExt::try_lock_shared(&guard).is_err() {
             continue;
