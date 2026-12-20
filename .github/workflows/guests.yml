@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', '.github/workflows/guests.yml']
+    paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', 'src/runner/ci.rs', 'bridge/ci-smoke', '.github/workflows/guests.yml']
 permissions:
   contents: read
 jobs:
@@ -37,3 +37,8 @@ jobs:
           cargo test --locked --bin ic runner::tests::concurrent_docker_jobs -- --ignored --exact
           remaining=$(podman ps -aq --filter label=ic.job)
           test -z "$remaining"
+      - if: runner.os == 'Linux'
+        name: Check command isolation, exit status and daily cap
+        run: |
+          cargo build --locked --bin ic
+          PATH="$PWD/target/debug:$PATH" bridge/ci-smoke podman

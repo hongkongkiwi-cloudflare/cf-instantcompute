@@ -12,6 +12,16 @@ Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489
 
 [Download binaries](https://github.com/hongkongkiwi-cloudflare/cf-instantcompute/releases) · [Install and operate an agent](docs/operations.md)
 
+## GitLab, Azure Pipelines and other CI systems
+
+Use [the CI guide](docs/ci.md) to prepare a local host. From any trusted checkout, run a command in a fresh Linux guest. The exit code goes back to the calling pipeline.
+
+```sh
+ic ci --file "$HOME/.config/instantcompute/ci.local.json" run --checkout -- cargo test --locked
+```
+
+Experimental `ic ci gitlab` and `ic ci azure` launch the official clients for one job. Other CI systems can use the command above from an existing executor. Use [inventory and reconciliation](docs/operations.md#inventory-and-invoice-reconciliation) to compare native pools with provider lists and imported charges.
+
 ## Self-hosted runner pools
 
 Run standalone against a trusted private GitHub repository or connect to the optional Cloudflare coordinator. Start the Rust agent with `ic runner runner.local.json`. Give each account several pools under one start budget. For example, reserve two dedicated Linux VMs for builds and run four test containers on one shared VM. Windows x64 and macOS ARM64 have separate experimental labels and billing opt-ins. Shared mode is for trusted Linux workloads. The agent includes Apple container, Docker, Podman, InstaBox, Boat, E2B and Daytona adapters. Daily reservations can span pools and accounts.

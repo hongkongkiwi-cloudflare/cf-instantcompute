@@ -52,7 +52,7 @@ impl Controller<'_> {
         writeln!(
             f,
             "{}",
-            json!({"at":stats.updated,"host":self.host.name,"event":event,"seconds":duration,"price_cents":self.host.start_cost_cents})
+            json!({"at":stats.updated,"provider":self.host.provider,"account":self.host.account,"host":self.host.name,"event":event,"seconds":duration,"price_cents":self.host.start_cost_cents})
         )?;
         Ok(())
     }
@@ -165,7 +165,7 @@ pub fn add(
     let mut v: Value = serde_json::from_slice(&fs::read(path)?)?;
     let mut account = json!({"name":name,"provider":provider,"key_env":key,"snapshot":snapshot,"daily_limit":limit,"pools":[{"name":"default","label":"instantcompute-linux-x64"}]});
     if matches!(provider, "auto" | "apple" | "docker" | "podman") {
-        let (engine, id, suffix) = local::choose(provider)?;
+        let (engine, id, suffix) = local::choose(provider, snapshot.unwrap_or(local::TAG))?;
         println!("Selected {engine} ({suffix})");
         account["provider"] = json!(engine);
         account["pools"][0] = json!({"name":"tests","label":format!("instantcompute-shared-linux-{suffix}"),"shared":{"slots":1,"image":id}});

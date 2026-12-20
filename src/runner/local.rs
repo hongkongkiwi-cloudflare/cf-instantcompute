@@ -1,13 +1,20 @@
 //! Resolve the engine once at enrollment. Never switch engines under a live journal.
 use super::*;
 pub(super) const TAG: &str = "ic-runner:local";
+pub(super) fn valid_tag(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".:/_-".contains(&c))
+}
 pub(super) fn command(engine: &str) -> Command {
     let mut cmd = Command::new(if engine == "apple" {
         "container"
     } else {
         engine
     });
-    cmd.env_remove("IC_FLEET_TOKEN")
+    cmd.env_remove("IC_GITLAB_TOKEN")
+        .env_remove("IC_AZURE_PAT")
+        .env_remove("IC_FLEET_TOKEN")
         .env_remove("IC_GITHUB_TOKEN")
         .env_remove("IC_ADMIN_TOKEN");
     cmd
@@ -46,7 +53,8 @@ fn metadata(engine: &str, row: &Value) -> Result<(String, String)> {
     };
     Ok((format!("sha256:{hash}"), arch.into()))
 }
-pub(super) fn choose(request: &str) -> Result<(String, String, String)> {
+pub(super) fn choose(request: &str, tag: &str) -> Result<(String, String, String)> {
+    ensure!(valid_tag(tag), "invalid local image tag");
     let mut errors = vec![];
     for engine in ["apple", "docker", "podman"] {
         if request != "auto" && request != engine {
@@ -69,13 +77,13 @@ pub(super) fn choose(request: &str) -> Result<(String, String, String)> {
             errors.push("apple unavailable".into());
             continue;
         }
-        match inspect(engine, TAG) {
+        match inspect(engine, tag) {
             Ok((id, arch)) => return Ok((engine.into(), id, arch)),
             Err(e) => errors.push(format!("{engine}: {e}")),
         }
     }
     anyhow::bail!(
-        "build or import {TAG} on a running engine ({})",
+        "build or import {tag} on a running engine ({})",
         errors.join(", ")
     )
 }
@@ -102,7 +110,7 @@ impl Controller<'_> {
                 "4g",
                 "--user",
                 "1000:1000",
-                TAG,
+                self.host.snapshot.as_deref().unwrap_or(TAG),
                 "sleep",
                 "3600",
             ],

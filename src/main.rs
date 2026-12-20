@@ -39,7 +39,8 @@ enum ProviderCmd {
         name: Option<String>,
         #[arg(long)]
         key_env: Option<String>,
-        #[arg(long)]
+        /// Remote snapshot or local engine image tag
+        #[arg(long, visible_alias = "image")]
         snapshot: Option<String>,
         #[arg(long, default_value_t = 1)]
         daily_limit: u32,
@@ -66,6 +67,29 @@ enum Cmd {
         jobs: u32,
         #[arg(long, default_value = "runner.local.json")]
         file: PathBuf,
+    },
+    /// Run a pipeline step or one native CI agent in a disposable local guest
+    Ci {
+        #[arg(long, default_value = "ci.local.json")]
+        file: PathBuf,
+        #[arg(long)]
+        label: Option<String>,
+        #[command(subcommand)]
+        task: runner::ci::Task,
+    },
+    /// Compare native pool journals with the visible provider inventory
+    Inventory {
+        #[arg(default_value = "runner.local.json")]
+        file: PathBuf,
+    },
+    /// Compare a normalized invoice against local reservation events
+    Reconcile {
+        invoice: PathBuf,
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        /// Fail on a discrepancy or incomplete evidence
+        #[arg(long)]
+        strict: bool,
     },
     /// Print JSON lines or Prometheus textfile metrics
     Report {
@@ -441,6 +465,19 @@ fn main() -> Result<std::process::ExitCode> {
         }
         Cmd::Simulate { file, label, jobs } => {
             runner::simulate(file, label, *jobs)?;
+            0
+        }
+        Cmd::Ci { file, label, task } => runner::ci::run(file, label.as_deref(), task, &c)?,
+        Cmd::Inventory { file } => {
+            runner::inventory(file, &c)?;
+            0
+        }
+        Cmd::Reconcile {
+            file,
+            invoice,
+            strict,
+        } => {
+            runner::reconcile(file, invoice, *strict)?;
             0
         }
         Cmd::Report { file, prometheus } => {

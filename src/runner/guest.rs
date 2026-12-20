@@ -229,7 +229,7 @@ impl Controller<'_> {
     pub(super) fn local_check(&self) -> Result<()> {
         let expected = &self.host.shared.as_ref().unwrap().image;
         let image = if self.host.provider == "apple" {
-            local::TAG
+            self.host.snapshot.as_deref().unwrap_or(local::TAG)
         } else {
             expected.as_str()
         };
@@ -280,6 +280,9 @@ impl Controller<'_> {
         Ok(())
     }
     pub(super) fn prepare(&self, machine: Option<&str>, id: &str) -> Result<()> {
+        self.prepare_guest(machine, id, "test -x /opt/actions-runner/run.sh")
+    }
+    pub(super) fn prepare_guest(&self, machine: Option<&str>, id: &str, probe: &str) -> Result<()> {
         if let Some(s) = &self.host.shared {
             let name = format!("ic-runner-{id}");
             if machine.is_some() {
@@ -317,7 +320,17 @@ impl Controller<'_> {
             } else {
                 "x86_64"
             };
-            return self.docker(machine,&["exec",&name,"sh","-ec",&format!("test \"$(uname -sm)\" = 'Linux {arch}' && test -x /opt/actions-runner/run.sh")],"");
+            return self.docker(
+                machine,
+                &[
+                    "exec",
+                    &name,
+                    "sh",
+                    "-ec",
+                    &format!("test \"$(uname -sm)\" = 'Linux {arch}' && {probe}"),
+                ],
+                "",
+            );
         }
         if self.host.gpu.is_some() {
             self.exec(

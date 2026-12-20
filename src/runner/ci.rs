@@ -1,0 +1,309 @@
+//! One job per guest. No inbound listener or GitHub registration.
+use super::*;
+use clap::Subcommand;
+
+#[derive(Subcommand)]
+pub enum Task {
+    /// Run a command, optionally copying the committed tree from HEAD
+    Run {
+        #[arg(long)]
+        checkout: bool,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Poll GitLab for one trusted job using IC_GITLAB_TOKEN
+    Gitlab {
+        #[arg(long, default_value = "https://gitlab.com")]
+        url: String,
+        #[arg(long,default_value_t=120,value_parser=clap::value_parser!(u32).range(1..=1800))]
+        wait: u32,
+    },
+    /// Run one Azure Pipelines job using IC_AZURE_PAT
+    Azure {
+        #[arg(long)]
+        organization: String,
+        #[arg(long)]
+        pool: String,
+    },
+}
+impl Task {
+    fn probe(&self) -> &'static str {
+        match self {
+            Self::Run { .. } => "command -v tar",
+            Self::Gitlab { .. } => "command -v gitlab-runner && command -v bash",
+            Self::Azure { .. } => {
+                "test -x /opt/azp/config.sh && test -x /opt/azp/run.sh && command -v jq"
+            }
+        }
+    }
+    fn credential(&self) -> Result<String> {
+        let key = match self {
+            Self::Run { .. } => return Ok(String::new()),
+            Self::Gitlab { url, .. } => {
+                let u = reqwest::Url::parse(url)?;
+                ensure!(
+                    u.scheme() == "https"
+                        && u.host().is_some()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.query().is_none()
+                        && u.fragment().is_none(),
+                    "expected HTTPS GitLab URL"
+                );
+                "IC_GITLAB_TOKEN"
+            }
+            Self::Azure { organization, pool } => {
+                ensure!(
+                    safe_id(organization)
+                        && !pool.trim().is_empty()
+                        && !pool.chars().any(char::is_control),
+                    "invalid organization or pool"
+                );
+                "IC_AZURE_PAT"
+            }
+        };
+        let value = env::var(key).with_context(|| format!("set {key}"))?;
+        ensure!(
+            !value.trim().is_empty() && !value.chars().any(char::is_control),
+            "invalid credential"
+        );
+        Ok(value)
+    }
+}
+struct Guest<'a> {
+    engine: &'a str,
+    name: String,
+}
+impl Guest<'_> {
+    fn exec(&self, input: bool) -> Command {
+        let mut cmd = local::command(self.engine);
+        cmd.args(["exec", "--user", "1000:1000"]);
+        if input {
+            cmd.arg("-i");
+        }
+        cmd.arg(&self.name);
+        cmd
+    }
+    fn execute(&self, task: &Task, token: &str, client: &Client) -> Result<i32> {
+        match task {
+            Task::Run { checkout, command } => {
+                if *checkout {
+                    let mut archive = Command::new("git")
+                        .args(["archive", "--format=tar", "HEAD"])
+                        .env_remove("IC_GITLAB_TOKEN")
+                        .env_remove("IC_AZURE_PAT")
+                        .stdout(Stdio::piped())
+                        .spawn()?;
+                    let extracted = self
+                        .exec(true)
+                        .args([
+                            "sh",
+                            "-ec",
+                            "mkdir /tmp/ic-work && tar -xf - -C /tmp/ic-work",
+                        ])
+                        .stdin(archive.stdout.take().unwrap())
+                        .status();
+                    ensure!(
+                        archive.wait()?.success() && extracted?.success(),
+                        "checkout failed"
+                    );
+                }
+                let mut cmd = self.exec(false);
+                if *checkout {
+                    cmd.args(["sh", "-ec", "cd /tmp/ic-work; exec \"$@\"", "ic"]);
+                }
+                Ok(exit(cmd.args(command).stdin(Stdio::null()).status()?))
+            }
+            Task::Gitlab { url, wait } => {
+                let mut cmd = self.exec(true);
+                cmd.args(["sh","-ec",r#"cd /tmp; CI_SERVER_TOKEN=$(cat); export CI_SERVER_TOKEN; exec gitlab-runner run-single --url "$1" --executor shell --shell bash --max-builds 1 --wait-timeout "$2""#,"ic",url,&wait.to_string()]);
+                let mut child = cmd.stdin(Stdio::piped()).spawn()?;
+                child.stdin.take().unwrap().write_all(token.as_bytes())?;
+                Ok(exit(child.wait()?))
+            }
+            Task::Azure { organization, pool } => {
+                let url = format!("https://dev.azure.com/{organization}");
+                let mut child = self
+                    .exec(true)
+                    .args([
+                        "sh",
+                        "-ec",
+                        r#"cd /opt/azp
+VSTS_AGENT_INPUT_TOKEN=$(cat); export VSTS_AGENT_INPUT_TOKEN
+./config.sh --unattended --url "$1" --auth pat --pool "$2" --agent "$3" --work _work >&2
+jq -ce --arg n "$3" 'select(.agentName==$n) | [.poolId,.agentId]' .agent"#,
+                        "ic",
+                        &url,
+                        pool,
+                        &self.name,
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                child.stdin.take().unwrap().write_all(token.as_bytes())?;
+                let out = child.wait_with_output()?;
+                ensure!(
+                    out.status.success(),
+                    "Azure registration failed, check pool for {}",
+                    self.name
+                );
+                let (pool_id, agent_id): (u64, u64) = serde_json::from_slice(&out.stdout)
+                    .context("invalid Azure registration, inspect agent pool")?;
+                let result = self
+                    .exec(false)
+                    .args(["sh", "-ec", "cd /opt/azp; exec ./run.sh --once"])
+                    .stdin(Stdio::null())
+                    .status();
+                let endpoint = format!(
+                    "{url}/_apis/distributedtask/pools/{pool_id}/agents/{agent_id}?api-version=7.1"
+                );
+                let current = client
+                    .get(&endpoint)
+                    .basic_auth("", Some(token))
+                    .send()
+                    .with_context(|| format!("check Azure registration {}", self.name))?;
+                if current.status().as_u16() == 404 {
+                    return Ok(exit(result?));
+                }
+                let identity: Value = current.error_for_status()?.json()?;
+                ensure!(
+                    identity["name"] == self.name && identity["id"] == agent_id,
+                    "refusing to remove mismatched Azure agent"
+                );
+                let response = client
+                    .delete(endpoint)
+                    .basic_auth("", Some(token))
+                    .send()
+                    .with_context(|| format!("check Azure registration {}", self.name))?;
+                ensure!(
+                    response.status().is_success() || response.status().as_u16() == 404,
+                    "remove Azure agent {} manually",
+                    self.name
+                );
+                Ok(exit(result?))
+            }
+        }
+    }
+}
+fn try_slot(p: &Path, slots: usize) -> Result<Option<(fs::File, PathBuf)>> {
+    for n in 0..slots {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p.with_extension(format!("slot-{n}.lock")))?;
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(Some((file, p.with_extension(format!("slot-{n}.json"))))),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+pub fn run(path: &Path, label: Option<&str>, task: &Task, client: &Client) -> Result<i32> {
+    let cfg: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let hosts = cfg.hosts()?;
+    let token = task.credential()?;
+    for h in hosts
+        .iter()
+        .filter(|h| h.key_env.is_none() && label.is_none_or(|l| l == h.label))
+    {
+        let journal = path.with_extension(format!("{}.runner-state.json", h.name));
+        let guard = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(journal.with_extension("lock"))?;
+        if fs2::FileExt::try_lock_shared(&guard).is_err() {
+            continue;
+        }
+        let state: State = read(&journal)?;
+        if state.pending || !state.jobs.is_empty() || state.machine.is_some() {
+            continue;
+        }
+        let Some((_slot, marker)) = try_slot(
+            &journal,
+            h.shared.as_ref().context("local image required")?.slots,
+        )?
+        else {
+            continue;
+        };
+        let c = Controller {
+            client: client.clone(),
+            url: reqwest::Url::parse("https://localhost")?,
+            agent: &cfg.agent,
+            token: String::new(),
+            host: h,
+            journal,
+            budget: path.with_extension(format!("{}.runner-budget.json", h.account)),
+            peers: vec![],
+            direct: None,
+            spending: None,
+        };
+        if marker.try_exists()? {
+            let previous: Value = read(&marker)?;
+            let id = previous["id"].as_str().context("invalid slot journal")?;
+            ensure!(
+                previous["engine"] == h.provider
+                    && id
+                        .strip_prefix("ci-")
+                        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                "restore original slot configuration"
+            );
+            c.remove_container(None, id)?;
+            fs::remove_file(&marker)?;
+        }
+        if c.local_check().is_err() {
+            continue;
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
+        let id = format!("ci-{:032x}", u128::from_le_bytes(bytes));
+        let guest = Guest {
+            engine: &h.provider,
+            name: format!("ic-runner-{id}"),
+        };
+        {
+            let _lock = lock(&c.budget)?;
+            let day = now() / 86400;
+            let mut b: Budget = read(&c.budget)?;
+            if b.day != day {
+                b = Budget { day, used: 0 }
+            }
+            if b.used >= h.daily_limit {
+                continue;
+            }
+            if let Some(limit) = cfg.daily_budget_cents {
+                let spend = path.with_extension("runner-spend.json");
+                let _guard = lock(&spend)?;
+                let mut totals: BTreeMap<u64, u64> = read(&spend)?;
+                let total = totals.entry(day).or_default();
+                let cost = h.start_cost_cents.context("missing start price")?;
+                if cost > limit.saturating_sub(*total) {
+                    continue;
+                }
+                *total += cost;
+                save(&spend, &totals)?;
+            }
+            b.used += 1;
+            save(&c.budget, &b)?;
+            c.record("reserved", 0)?;
+        }
+        save(&marker, &json!({"id":id,"engine":h.provider}))?;
+        let start = now();
+        let result = c.prepare_guest(None, &id, task.probe()).and_then(|_| {
+            let guard = lock(&c.budget)?;
+            c.record("started", now().saturating_sub(start))?;
+            drop(guard);
+            guest.execute(task, &token, client)
+        });
+        let cleanup = c.remove_container(None, &id);
+        if result.is_err() || cleanup.is_err() {
+            let _guard = lock(&c.budget)?;
+            c.record("error", 0)?;
+        }
+        cleanup.with_context(|| format!("check cleanup for {}", guest.name))?;
+        fs::remove_file(&marker)?;
+        return result;
+    }
+    anyhow::bail!("no available local slot with matching label, image and budget")
+}

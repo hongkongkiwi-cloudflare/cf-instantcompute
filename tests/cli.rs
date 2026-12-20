@@ -94,3 +94,72 @@ esac
     assert_ne!(run(&["exec", "box", "--", "test"]), Some(42));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn invoice_matches_exact_interval_and_detects_missing_prices() {
+    use serde_json::json;
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("ic-invoice-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let config = root.join("ci.json");
+    let invoice = root.join("bill.json");
+    let log = root.join("ci.a-build-0.runner-state.jsonl");
+    fs::write(&config,json!({"agent":"test","accounts":[{"name":"a","provider":"docker","daily_limit":4,"pools":[{"name":"build","label":"instantcompute-shared-linux-x64","shared":{"slots":1,"image":format!("sha256:{}","a".repeat(64))}}]}]}).to_string()).unwrap();
+    let charge = json!({"account":"a","provider":"docker","actual_cents":7});
+    fs::write(
+        &invoice,
+        json!({"from":10,"until":20,"accounts":[charge]}).to_string(),
+    )
+    .unwrap();
+    let check = || {
+        ic().arg("reconcile")
+            .arg(&invoice)
+            .arg("--file")
+            .arg(&config)
+            .arg("--strict")
+            .output()
+            .unwrap()
+    };
+    assert!(!check().status.success());
+    let event = |at, price| {
+        json!({"host":"a-build-0","provider":"docker","account":"a","event":"reserved","at":at,"price_cents":price}).to_string()
+    };
+    fs::write(
+        &log,
+        format!(
+            "{}\n{}\n{}",
+            event(9, Some(100)),
+            event(10, Some(7)),
+            event(20, Some(200))
+        ),
+    )
+    .unwrap();
+    let out = check();
+    assert!(out.status.success(), "{:?}", out);
+    fs::write(&log, event(18, Some(9))).unwrap();
+    let out = check();
+    assert!(!out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["delta_cents"],
+        -2
+    );
+    fs::write(&log, event(15, None)).unwrap();
+    assert!(!check().status.success());
+    fs::write(
+        &invoice,
+        json!({"from":10,"until":20,"accounts":[charge,charge]}).to_string(),
+    )
+    .unwrap();
+    assert!(check().stdout.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn ci_refuses_invalid_native_credentials_before_launch() {
+    let out = ic().args(["ci", "gitlab", "--wait", "0"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let out = ic()
+        .args(["ci", "azure", "--organization", "example"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

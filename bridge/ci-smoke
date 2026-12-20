@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+file="$dir/ci.local.json"
+ic init "$file"
+ic provider add "${1:-auto}" --image "${2:-ic-runner:local}" --file "$file" --daily-limit 2
+ic ci --file "$file" run --checkout -- sh -ec 'test -f Cargo.toml && test ! -e .git && test "$(id -u)" = 1000 && test ! -S /var/run/docker.sock'
+code=0
+ic ci --file "$file" run -- sh -c 'exit 23' || code=$?
+test "$code" = 23
+if ic ci --file "$file" run -- true; then exit 1; fi
+ic report "$file" | jq -e '.stats.reservations==2 and .stats.started==2'
+ic inventory "$file" | jq -e '.tracked==0 and .not_visible==0'

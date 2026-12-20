@@ -6,10 +6,15 @@ use std::{
     process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
+mod billing;
+pub mod ci;
+pub use billing::reconcile;
 mod daytona;
 mod direct;
 mod guest;
+mod inventory;
 mod local;
+pub use inventory::inventory;
 mod ops;
 mod sandbox;
 pub use ops::{add, init, providers, report, simulate};
@@ -160,7 +165,9 @@ impl Config {
             );
             match a.provider.as_str() {
                 "apple" | "docker" | "podman" => ensure!(
-                    a.key_env.is_none() && a.reserve == 0,
+                    a.key_env.is_none()
+                        && a.reserve == 0
+                        && a.snapshot.as_deref().is_none_or(local::valid_tag),
                     "local engine needs no API key or reserve"
                 ),
                 "boat" | "e2b" | "daytona" => ensure!(

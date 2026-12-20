@@ -93,3 +93,23 @@ A GPU pool requires a clean InstaBox GPU snapshot with the runner installed, a p
 ```
 
 Set the parent account's `snapshot` to its snapshot ID. The agent sends the requested GPU type and count, then checks for NVIDIA hardware before registration. Use the exact matching label. Verify supported counts, snapshot compatibility and actual pricing in your account. No paid GPU test has been run.
+
+## Inventory and invoice reconciliation
+
+Run `ic inventory runner.local.json` to compare native pool journals against visible guests. Local engines count matching InstantCompute labels and names. Remote adapters query one inventory page per account. The report includes no guest IDs or credentials. A nonzero exit means a request failed, a recorded machine was absent from the visible page, or a creation is pending. Inspect the provider before acting. Pagination and concurrent changes can affect the result. The command never deletes resources.
+
+For invoice reconciliation, normalize the provider's charge export to one total in USD cents per configured account over a common interval. Use UTC Unix seconds, inclusive start and exclusive end. For example, an invoice for a configured account named `builds` could look like this.
+
+```json
+{
+  "from": 1767225600,
+  "until": 1769904000,
+  "accounts": [{"account":"builds","provider":"boat","actual_cents":275}]
+}
+```
+
+```sh
+ic reconcile invoice.local.json --file runner.local.json --strict
+```
+
+The command reads local reservation events and compares each total to the imported charge. Positive `delta_cents` means actual charges exceeded estimates. Null means a bill, log or price is missing. Strict mode also fails for legacy events without provider identity. Only currently configured hosts and retained logs are included. Preserve historical configs and their journals together when retiring pools. Avoid changing an account's provider mid-period. Include a zero charge explicitly for free accounts. This report never changes admission counters. It does not fetch invoices, account for currency conversion or infer taxes, credits and storage costs.
