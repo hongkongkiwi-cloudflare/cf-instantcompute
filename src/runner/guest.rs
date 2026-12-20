@@ -200,8 +200,12 @@ impl Controller<'_> {
             return Ok(false);
         }
         let machine: Value = response.error_for_status()?.json()?;
+        let machine = machine.get("sandbox").unwrap_or(&machine);
         ensure!(
-            machine["id"] == id || machine["sandboxID"] == id,
+            machine["id"]
+                .as_str()
+                .or_else(|| machine["sandboxID"].as_str())
+                == Some(id),
             "unexpected machine identity"
         );
         Ok(true)

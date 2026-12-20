@@ -208,7 +208,12 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
             }
         }
         let occupied = state.jobs.len() + markers;
-        let free = slots.saturating_sub(occupied);
+        let cleanup_pending = state.retiring || state.cleaned_slot.is_some();
+        let free = if cleanup_pending {
+            0
+        } else {
+            slots.saturating_sub(occupied)
+        };
         if prom {
             if let Some(n) = remaining {
                 println!(
@@ -237,6 +242,8 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
                 ("slots_free", free as u64),
                 ("backoff_seconds", retry),
                 ("pending_create", state.pending.into()),
+                ("retiring", state.retiring.into()),
+                ("cleanup_pending", cleanup_pending.into()),
                 ("spending_blocked", blocked.into()),
                 ("daily_spend_cents", spent),
             ] {
@@ -245,7 +252,7 @@ pub fn report(path: &Path, prom: bool) -> Result<()> {
         } else {
             println!(
                 "{}",
-                json!({"estimated_cents_per_release":stats.estimated_cents.checked_div(stats.released),"idle_window_seconds":stats.idle(&h,now()),"occupied_slots_pct":occupied*100/slots,"mode":h.shared.as_ref().map(Shared::mode),"runtime":state.runtime,"host_assignments":state.assigned,"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"warm":state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
+                json!({"estimated_cents_per_release":stats.estimated_cents.checked_div(stats.released),"idle_window_seconds":stats.idle(&h,now()),"occupied_slots_pct":occupied*100/slots,"mode":h.shared.as_ref().map(Shared::mode),"runtime":state.runtime,"host_assignments":state.assigned,"host":h.name,"provider":h.provider,"account":h.account,"local_only":cfg.local_only,"slots":slots,"slots_free":free,"ci_markers":markers,"label":h.label,"active":state.jobs.len(),"pending":state.pending,"retiring":state.retiring,"cleanup_pending":cleanup_pending,"warm":!cleanup_pending&&state.machine.is_some()&&state.jobs.is_empty(),"stats":stats,"daily_limit":h.daily_limit,"daily_used":used,"start_windows":windows,"starts_remaining":remaining,"retry_seconds":retry,"daily_spend_cents":spent,"spending_blocked":blocked})
             )
         }
     }

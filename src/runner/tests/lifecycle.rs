@@ -42,7 +42,8 @@ impl Rig {
             listener.local_addr()?.port()
         ));
         fs::create_dir(&root)?;
-        let host=hosts(json!({"agent":"test","accounts":[{"name":"remote","provider":provider,"key_env":"IC_FIXTURE_ONLY","snapshot":"fixture","daily_limit":1,"pools":[{"name":"linux","label":"instantcompute-linux-x64"}]}]}))?.remove(0);
+        let mut host=hosts(json!({"agent":"test","accounts":[{"name":"remote","provider":provider,"key_env":"IC_FIXTURE_ONLY","snapshot":"fixture","daily_limit":1,"pools":[{"name":"linux","label":"instantcompute-linux-x64"}]}]}))?.remove(0);
+        host.start_cost_cents = Some(10);
         Ok(Self {
             host,
             root,
@@ -214,8 +215,7 @@ impl Rig {
     }
 }
 fn certify(provider: &str) -> Result<()> {
-    let mut rig = Rig::new(provider)?;
-    rig.host.start_cost_cents = Some(10);
+    let rig = Rig::new(provider)?;
     let delete = format!("DELETE {}", rig.path());
     let lookup = format!("GET {}", rig.path());
     let released = || ok("status", json!({"release":true}));
@@ -233,8 +233,13 @@ fn certify(provider: &str) -> Result<()> {
     assert!(rig.state()?.retiring);
     rig.tick(false, vec![reply(&lookup, 503, json!({}))], None)?;
     rig.tick(false, vec![ok(&lookup, json!({"id":"other"}))], None)?;
+    let visible = match provider {
+        "boat" => json!({"sandbox":{"id":"guest"}}),
+        "e2b" => json!({"sandboxID":"guest"}),
+        _ => json!({"id":"guest"}),
+    };
     let mut pending = vec![
-        ok(&lookup, json!({"id":"guest"})),
+        ok(&lookup, visible),
         reply(&delete, 202, json!({"id":"remove"})),
     ];
     if provider == "instabox" {
@@ -256,8 +261,26 @@ fn certify(provider: &str) -> Result<()> {
     rig.tick(true, vec![ack()], Some(true))?;
     assert!(rig.state()?.jobs.is_empty());
 
-    let mut rig = Rig::new(provider)?;
-    rig.host.start_cost_cents = Some(10);
+    // Provisioned, but readiness failed before a runner could register.
+    let rig = Rig::new(provider)?;
+    let mut script = rig.start(false);
+    script.push(match provider {
+        "instabox" => ok("GET /operations/boot", json!({"state":"failed"})),
+        _ => reply(&lookup, 503, json!({})),
+    });
+    rig.tick(false, script, None)?;
+    assert!(!rig.state()?.jobs[&0].running);
+    rig.tick(
+        true,
+        vec![
+            reply(&delete, 404, json!({})),
+            ok("deleted", json!({"release":false})),
+        ],
+        Some(true),
+    )?;
+    assert!(rig.state()?.jobs.is_empty());
+
+    let rig = Rig::new(provider)?;
     rig.running()?;
     let mut state = rig.state()?;
     state.jobs.get_mut(&0).unwrap().deadline = 0;
@@ -272,8 +295,7 @@ fn certify(provider: &str) -> Result<()> {
         Some(true),
     )?;
     assert!(rig.state()?.jobs.is_empty());
-    let mut rig = Rig::new(provider)?;
-    rig.host.start_cost_cents = Some(10);
+    let rig = Rig::new(provider)?;
     let calls = rig.tick(false, rig.start(true), None)?;
     let state = rig.state()?;
     assert!(state.pending);
