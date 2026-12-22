@@ -9,6 +9,7 @@ mod auth;
 mod github;
 mod policy;
 mod runners;
+mod webhooks;
 
 fn now() -> u64 {
     Date::now().as_millis() / 1000
@@ -92,6 +93,25 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
             {
                 return Response::error("unauthorized", 401);
             }
+        }
+        path if path.starts_with("/webhooks/") => {
+            let Some(route) = webhooks::parse_route(path) else {
+                return Response::error("unknown webhook route", 404);
+            };
+            let Some(secret) = webhooks::lookup_secret(&env, &route) else {
+                return Response::error("webhook disabled", 404);
+            };
+            let bytes = req.bytes().await?;
+            if !webhooks::verify_request(&route, req.headers(), &bytes, &secret, now()) {
+                return Response::error("invalid signature", 401);
+            }
+            let payload: Value = serde_json::from_slice(&bytes)
+                .map_err(|_| Error::RustError("invalid json body".into()))?;
+            let normalized = webhooks::normalize_event(&route, req.headers(), &payload, now());
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post)
+                .with_body(Some(normalized.to_string().into()));
+            req = Request::new_with_init("https://internal/webhook", &init)?;
         }
         _ => return Response::error("unknown route", 404),
     }
@@ -197,6 +217,9 @@ impl DurableObject for Scheduler {
         let pool = config(&self.env)?;
         if req.path() == "/github" {
             return self.github(req.json().await?).await;
+        }
+        if req.path() == "/webhook" {
+            return self.webhook(req.json().await?).await;
         }
         if req.path() == "/admin" {
             let action = req.headers().get("X-IC-Action")?.unwrap_or_default();

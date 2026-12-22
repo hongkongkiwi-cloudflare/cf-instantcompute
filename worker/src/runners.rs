@@ -333,9 +333,16 @@ kill -0 "$pid""#;
             .await?
             .unwrap_or_default();
         let hosts: Jobs = self.state.storage().get("hosts").await?.unwrap_or_default();
-        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"reused":j["reused"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"]})).collect();
+        let webhook_events: Vec<Value> = self
+            .state
+            .storage()
+            .get("webhook_events")
+            .await?
+            .unwrap_or_default();
+        let webhooks_configured = webhooks::configured_summary(&self.env);
+        let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"reused":j["reused"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"],"machine":j["machine"],"webhook_state":j["webhook_state"],"webhook_reason":j["webhook_reason"]})).collect();
         let mut r = Response::from_json(
-            &json!({"hosts":hosts,"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len()}),
+            &json!({"hosts":hosts,"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len(),"webhook_events":webhook_events,"webhooks_configured":webhooks_configured}),
         )?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
