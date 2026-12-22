@@ -26,10 +26,11 @@ impl Scheduler {
             LABEL
             | "instantcompute"
             | "instantcompute-medium"
-            | "instantcompute-instabox-medium" => (4, 8192),
+            | "instantcompute-instabox-medium"
+            | "instabox-medium" => (4, 8192),
             "instantcompute-arm64" => (4, 8192),
-            "instantcompute-small" => (2, 4096),
-            "instantcompute-large" => (8, 16384),
+            "instantcompute-small" | "instabox-small" => (2, 4096),
+            "instantcompute-large" | "instabox-large" => (8, 16384),
             _ => return Response::ok("ignored"),
         };
         let mut install = None;
