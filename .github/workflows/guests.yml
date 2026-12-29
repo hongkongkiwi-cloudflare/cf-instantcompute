@@ -1,17 +1,51 @@
 name: Guest compatibility
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Platform to test (all, linux, macos, windows)
+        type: choice
+        default: all
+        options: [all, linux, macos, windows]
   push:
     branches: [main]
     paths: ['src/runner/macos.sh', 'src/runner/windows.ps1', 'bridge/Dockerfile', 'src/runner/ci.rs', 'bridge/ci-smoke', 'tests/engine-recovery', '.github/workflows/guests.yml']
 permissions:
   contents: read
+
+concurrency:
+  group: guests-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.select.outputs.os }}
+    steps:
+      - id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_OS: ${{ inputs.os }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            os='["ubuntu-24.04"]'
+          else
+            case "$INPUT_OS" in
+              linux)   os='["ubuntu-24.04"]' ;;
+              macos)   os='["macos-latest"]' ;;
+              windows) os='["windows-latest"]' ;;
+              *)       os='["macos-latest","windows-latest","ubuntu-24.04"]' ;;
+            esac
+          fi
+          echo "os=$os" >> "$GITHUB_OUTPUT"
   bootstrap:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-24.04]
+        os: ${{ fromJson(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
