@@ -6,20 +6,44 @@ on:
         description: Build and verify artifacts without publishing
         type: boolean
         default: false
+      target:
+        description: Target platform (use a single platform for fast dry-runs)
+        type: choice
+        default: all
+        options: [all, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  build:
+  plan:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - id: select
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          all='[{"os":"ubuntu-latest","platform":"linux-x64"},{"os":"ubuntu-24.04-arm","platform":"linux-arm64"},{"os":"macos-latest","platform":"macos-arm64"},{"os":"macos-15-intel","platform":"macos-x64"},{"os":"windows-latest","platform":"windows-x64"}]'
+          if [ "$TARGET" = "all" ]; then
+            include="$all"
+          else
+            include=$(jq -c --arg t "$TARGET" '[.[] | select(.platform == $t)]' <<< "$all")
+          fi
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, platform: linux-x64 }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { os: macos-latest, platform: macos-arm64 }
-          - { os: macos-15-intel, platform: macos-x64 }
-          - { os: windows-latest, platform: windows-x64 }
+        include: ${{ fromJson(needs.plan.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,6 +66,8 @@ jobs:
           path: dist/
   publish:
     needs: build
+    if: inputs.target == 'all'
+    timeout-minutes: 15
     permissions:
       contents: write
       attestations: write

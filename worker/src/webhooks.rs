@@ -39,8 +39,14 @@ pub const SUPPORTED_CI_SERVICES: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebhookRoute {
-    Provider { provider: String, account: String },
-    Ci { service: String, target: Option<String> },
+    Provider {
+        provider: String,
+        account: String,
+    },
+    Ci {
+        service: String,
+        target: Option<String>,
+    },
 }
 
 pub fn parse_route(path: &str) -> Option<WebhookRoute> {
@@ -279,12 +285,7 @@ impl HeaderMap for Headers {
     }
 }
 
-fn verify_std_or_svix(
-    secret: &str,
-    headers: &impl HeaderMap,
-    body: &[u8],
-    now_secs: u64,
-) -> bool {
+fn verify_std_or_svix(secret: &str, headers: &impl HeaderMap, body: &[u8], now_secs: u64) -> bool {
     let id = headers
         .get_header("webhook-id")
         .or_else(|| headers.get_header("svix-id"));
@@ -349,10 +350,9 @@ pub fn verify_request(
             _ => false,
         },
         WebhookRoute::Ci { service, .. } => match service.as_str() {
-            "gitlab" => verify_bearer_or_token(
-                secret,
-                headers.get_header("x-gitlab-token").as_deref(),
-            ),
+            "gitlab" => {
+                verify_bearer_or_token(secret, headers.get_header("x-gitlab-token").as_deref())
+            }
             "forgejo" | "gitea" => {
                 let sig = headers
                     .get_header("x-forgejo-signature")
@@ -396,10 +396,7 @@ pub fn verify_request(
                 {
                     return verify_hmac_sha256_hex(secret, body, &sig);
                 }
-                verify_bearer_or_token(
-                    secret,
-                    headers.get_header("x-jenkins-token").as_deref(),
-                )
+                verify_bearer_or_token(secret, headers.get_header("x-jenkins-token").as_deref())
             }
             "woodpecker" | "drone" => {
                 if let Some(sig) = headers
@@ -425,10 +422,7 @@ pub fn verify_request(
                 {
                     return verify_hmac_sha256_hex(secret, body, &sig);
                 }
-                verify_bearer_or_token(
-                    secret,
-                    headers.get_header("x-teamcity-token").as_deref(),
-                )
+                verify_bearer_or_token(secret, headers.get_header("x-teamcity-token").as_deref())
             }
             "generic" => {
                 if verify_std_or_svix(secret, headers, body, now_secs) {
@@ -623,13 +617,7 @@ pub fn normalize_event(
                 .or_else(|| headers.get_header("x-event-key"));
             let event_name = first_str(
                 payload,
-                &[
-                    "/event",
-                    "/eventType",
-                    "/type",
-                    "/object_kind",
-                    "/action",
-                ],
+                &["/event", "/eventType", "/type", "/object_kind", "/action"],
             )
             .map(str::to_owned)
             .or(header_event)
@@ -736,8 +724,7 @@ pub fn apply_provider_event_to_jobs(
     let matched_key = jobs
         .iter()
         .find(|(job_id, j)| {
-            let same_account =
-                account.is_empty() || j["account"].as_str() == Some(account);
+            let same_account = account.is_empty() || j["account"].as_str() == Some(account);
             let same_machine = (!machine_id.is_empty()
                 && j["machine"].as_str() == Some(machine_id))
                 || (!machine_name.is_empty()
@@ -779,7 +766,10 @@ pub fn apply_provider_event_to_jobs(
             }
         }
         "suspended" => {
-            let reason = event["reason"].as_str().unwrap_or_default().to_ascii_lowercase();
+            let reason = event["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
             if matches!(phase.as_str(), "boot" | "running")
                 && (reason.contains("limit") || reason.contains("quota") || reason.contains("plan"))
             {
@@ -857,7 +847,9 @@ mod tests {
     }
 
     fn sign_std(secret: &str, id: &str, ts: &str, body: &[u8]) -> String {
-        let key = B64_STD.decode(secret.strip_prefix("whsec_").unwrap()).unwrap();
+        let key = B64_STD
+            .decode(secret.strip_prefix("whsec_").unwrap())
+            .unwrap();
         let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
         mac.update(format!("{id}.{ts}.").as_bytes());
         mac.update(body);
@@ -914,7 +906,10 @@ mod tests {
 
     #[test]
     fn standard_webhooks_instabox_and_daytona() {
-        let secret = format!("whsec_{}", B64_STD.encode(b"super-secret-signing-key-32bytes"));
+        let secret = format!(
+            "whsec_{}",
+            B64_STD.encode(b"super-secret-signing-key-32bytes")
+        );
         let body = br#"{"type":"sandbox.started","data":{"sandboxId":"sbx_123","name":"ic-42"}}"#;
         let ts = "1700000000";
         let sig = sign_std(&secret, "msg_1", ts, body);
@@ -929,7 +924,9 @@ mod tests {
         // Replay window exceeded
         assert!(!verify_request(&ib_route, &hdrs, body, &secret, 1700000500));
         // Tampered body
-        assert!(!verify_request(&ib_route, &hdrs, b"{}", &secret, 1700000010));
+        assert!(!verify_request(
+            &ib_route, &hdrs, b"{}", &secret, 1700000010
+        ));
 
         // Daytona with svix-* headers
         let dt_route = parse_route("/webhooks/provider/daytona/prod").unwrap();
@@ -938,7 +935,9 @@ mod tests {
             ("svix-timestamp", ts),
             ("svix-signature", &sig),
         ]);
-        assert!(verify_request(&dt_route, &svix_hdrs, body, &secret, 1700000010));
+        assert!(verify_request(
+            &dt_route, &svix_hdrs, body, &secret, 1700000010
+        ));
     }
 
     #[test]
@@ -1038,7 +1037,11 @@ mod tests {
                 format!("sha256={hex_sig}"),
             ),
             ("/webhooks/ci/drone", "X-Drone-Token", secret.to_owned()),
-            ("/webhooks/ci/teamcity", "X-TeamCity-Token", secret.to_owned()),
+            (
+                "/webhooks/ci/teamcity",
+                "X-TeamCity-Token",
+                secret.to_owned(),
+            ),
             (
                 "/webhooks/ci/generic",
                 "X-IC-Signature",
@@ -1078,7 +1081,8 @@ mod tests {
             &json!({"type": "sandbox.started", "data": {"sandboxId": "sbx_abc", "to": "running"}}),
             1700000100,
         );
-        let (changed, alarm, matched) = apply_provider_event_to_jobs(&mut jobs, &started_ev, 1700000100);
+        let (changed, alarm, matched) =
+            apply_provider_event_to_jobs(&mut jobs, &started_ev, 1700000100);
         assert!(changed && alarm);
         assert_eq!(matched.as_deref(), Some("ic-101"));
         assert_eq!(jobs["ic-101"]["webhook_state"], "started");
