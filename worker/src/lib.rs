@@ -14,6 +14,7 @@ mod runners;
 mod webhooks;
 use features::Features;
 use ic_core::marketplace::{MarketplaceState, RoutingOverride, ServiceAccount};
+use ic_core::presets::{apply_preset, builtin_presets};
 use ic_core::telemetry::{ReplayAccountProfile, RoutingEvent, replay_strategies};
 
 fn now() -> u64 {
@@ -44,7 +45,15 @@ pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
         return Ok(r);
     }
     let path = req.path();
-    if path.starts_with("/api/marketplace/") || path == "/api/config/routing" {
+    if path == "/api/presets" && req.method() == Method::Get {
+        return Response::from_json(&json!({ "presets": builtin_presets() }));
+    }
+    if path.starts_with("/api/marketplace/")
+        || path == "/api/config/routing"
+        || path == "/api/presets/apply"
+        || path == "/api/config/export"
+        || path == "/api/config/import"
+    {
         if !features.config_api {
             return Response::error("config api disabled", 404);
         }
@@ -458,6 +467,47 @@ impl DurableObject for Scheduler {
                 self.save_marketplace(&mp).await?;
                 return Response::from_json(&json!({ "ok": true, "marketplace": mp }));
             }
+        }
+        if req.path() == "/api/presets/apply" && req.method() == Method::Post {
+            let body: Value = match req.json().await {
+                Ok(v) => v,
+                Err(e) => return Response::error(format!("invalid JSON: {e}"), 400),
+            };
+            let Some(preset_id) = body["preset_id"].as_str() else {
+                return Response::error("missing preset_id", 400);
+            };
+            let replace = body["replace"].as_bool().unwrap_or(false);
+            let mut mp = self.load_marketplace().await?;
+            match apply_preset(&mut mp, preset_id, replace, now()) {
+                Ok(preset) => {
+                    self.save_marketplace(&mp).await?;
+                    return Response::from_json(
+                        &json!({ "ok": true, "preset": preset, "marketplace": mp }),
+                    );
+                }
+                Err(e) => return Response::error(e, 400),
+            }
+        }
+        if req.path() == "/api/config/export" && req.method() == Method::Get {
+            let mp = self.load_marketplace().await?;
+            return Response::from_json(&json!({
+                "version": 1,
+                "exported_at": now(),
+                "marketplace": mp,
+            }));
+        }
+        if req.path() == "/api/config/import" && req.method() == Method::Post {
+            let body: Value = match req.json().await {
+                Ok(v) => v,
+                Err(e) => return Response::error(format!("invalid JSON: {e}"), 400),
+            };
+            let mp_val = body.get("marketplace").cloned().unwrap_or(body);
+            let mp: MarketplaceState = match serde_json::from_value(mp_val) {
+                Ok(v) => v,
+                Err(e) => return Response::error(format!("invalid marketplace config: {e}"), 400),
+            };
+            self.save_marketplace(&mp).await?;
+            return Response::from_json(&json!({ "ok": true, "marketplace": mp }));
         }
         if req.path() == "/api/config/routing" && req.method() == Method::Post {
             let ov: RoutingOverride = match req.json().await {

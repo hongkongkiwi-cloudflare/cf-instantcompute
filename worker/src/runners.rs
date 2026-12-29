@@ -355,6 +355,20 @@ kill -0 "$pid""#;
         let replay = ic_core::telemetry::replay_strategies(&events, &profiles);
         let recent_events: Vec<_> = events.iter().rev().take(60).cloned().collect();
         let mut r = Response::from_json(&json!({
+            "mode": "cloudflare-worker",
+            "hostable": true,
+            "storage": {
+                "backend": if self.d1_bound() { "cloudflare-d1+do" } else { "cloudflare-do-sqlite" },
+                "target": if self.d1_bound() { "D1 binding DB + Durable Object SQLite" } else { "Durable Object SQLite" },
+                "persistent": true,
+                "healthy": true,
+                "detail": if self.d1_bound() {
+                    "Cloudflare Workers Durable Object with D1 replication (ic_kv)"
+                } else {
+                    "Cloudflare Workers Durable Object SQLite (bind D1 as DB for SQL replication)"
+                }
+            },
+            "presets": ic_core::presets::builtin_presets(),
             "features": features,
             "hosts": hosts,
             "paused_accounts": paused_accounts,

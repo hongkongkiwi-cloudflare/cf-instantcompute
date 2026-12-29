@@ -1,5 +1,6 @@
 //! Shared, deterministic routing. Provider credentials never enter the scheduler.
 pub mod marketplace;
+pub mod presets;
 mod quota;
 pub mod telemetry;
 pub use quota::StartLimits;

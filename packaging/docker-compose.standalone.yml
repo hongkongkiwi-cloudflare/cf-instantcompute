@@ -1,0 +1,89 @@
+# Standalone Hostable InstantCompute (Dashboard + Control Plane)
+# Usage:
+#   SQLite (default):   docker compose -f packaging/docker-compose.standalone.yml up -d
+#   PostgreSQL backend: docker compose -f packaging/docker-compose.standalone.yml --profile postgres up -d
+#   Redis backend:      docker compose -f packaging/docker-compose.standalone.yml --profile redis up -d
+services:
+  instantcompute:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    ports:
+      - "${IC_PORT:-8787}:8787"
+    environment:
+      IC_BIND: "0.0.0.0:8787"
+      IC_STORAGE_URL: "${IC_STORAGE_URL:-sqlite:///data/ic.db}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      VIEWER_TOKEN: "${VIEWER_TOKEN:-}"
+      IC_CORS_ORIGIN: "${IC_CORS_ORIGIN:-}"
+    volumes:
+      - ic_data:/data
+    restart: unless-stopped
+
+  instantcompute-postgres:
+    profiles: ["postgres"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${IC_PORT:-8787}:8787"
+    environment:
+      IC_BIND: "0.0.0.0:8787"
+      IC_STORAGE_URL: "postgres://instantcompute:instantcompute@postgres:5432/instantcompute"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      VIEWER_TOKEN: "${VIEWER_TOKEN:-}"
+    restart: unless-stopped
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: instantcompute
+      POSTGRES_PASSWORD: instantcompute
+      POSTGRES_DB: instantcompute
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U instantcompute"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  instantcompute-redis:
+    profiles: ["redis"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${IC_PORT:-8787}:8787"
+    environment:
+      IC_BIND: "0.0.0.0:8787"
+      IC_STORAGE_URL: "redis://redis:6379"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      VIEWER_TOKEN: "${VIEWER_TOKEN:-}"
+    restart: unless-stopped
+
+  redis:
+    profiles: ["redis"]
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  ic_data:
+  pg_data:
+  redis_data:

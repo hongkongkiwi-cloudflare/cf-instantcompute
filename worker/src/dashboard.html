@@ -93,6 +93,19 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
 .bn-item strong{font-size:13px}
 .bn-item p{margin:4px 0 0;font-size:12px;color:var(--muted)}
 .cat-btn.active{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+.cmd-backdrop{position:fixed;inset:0;background:rgba(1,4,9,.72);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:100}
+.cmd-backdrop[hidden]{display:none!important}
+.cmd-box{width:min(560px,92vw);background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.6);overflow:hidden}
+.cmd-box input{width:100%;border:0;border-bottom:1px solid var(--border);border-radius:0;padding:14px 16px;font-size:14px;background:var(--surface2)}
+.cmd-list{max-height:340px;overflow:auto;padding:6px}
+.cmd-item{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;background:transparent;padding:9px 12px;border-radius:8px;color:var(--text);font-size:13px}
+.cmd-item:hover,.cmd-item.sel{background:var(--surface2);color:#fff}
+.cmd-kbd{font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:1px 6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.preset-card{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.preset-card h3{margin:0;font-size:14px;font-weight:700}
+.preset-card p{margin:0;font-size:12px;color:var(--muted);line-height:1.45}
+.plan-box{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:14px;margin-top:12px}
+textarea{width:100%;min-height:130px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -103,10 +116,12 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
       <span id="liveDot" class="dot"></span>
       <h1>InstantCompute</h1>
       <span id="admBadge" class="pill muted">Disconnected</span>
+      <span id="modeBadge" class="pill info" hidden></span>
     </div>
     <form id="authForm" class="auth">
-      <input id="tok" type="password" autocomplete="off" placeholder="Viewer or admin token">
+      <input id="tok" type="password" autocomplete="off" placeholder="Viewer or admin token (optional in local mode)">
       <button type="submit" class="primary">Connect</button>
+      <button id="cmdOpenBtn" type="button" class="sm" title="Command Palette (Cmd/Ctrl+K)">⌘K</button>
     </form>
   </header>
   <p id="status" class="status-bar" role="status">Enter a viewer or admin token to inspect this coordinator.</p>
@@ -115,9 +130,10 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
     <div class="toolbar">
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="overview">Overview</button>
+        <button class="tab" data-tab="presets">Presets &amp; Config</button>
+        <button class="tab" data-tab="marketplace">Providers &amp; Marketplace</button>
         <button class="tab" data-tab="jobs">Jobs &amp; Runs</button>
         <button class="tab" data-tab="hosts">Hosts &amp; Capacity</button>
-        <button class="tab" data-tab="marketplace">Marketplace</button>
         <button class="tab" data-tab="insights">Insights &amp; Replay</button>
         <button class="tab" data-tab="webhooks">Webhooks &amp; Events</button>
       </div>
@@ -157,6 +173,35 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
             <tbody id="ovJobs"></tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <!-- PRESETS & CONFIG TAB -->
+    <div data-panel="presets" hidden>
+      <div class="grid2">
+        <div class="card">
+          <h2>Deployment &amp; Storage Backend <small id="storageSummary"></small></h2>
+          <div id="storageDetails" class="chips" style="margin-bottom:10px"></div>
+          <p id="storageDetailText" class="muted" style="margin:0;font-size:12px"></p>
+        </div>
+        <div class="card">
+          <h2>Config Export &amp; Import <small>Portable JSON snapshot</small></h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <button id="exportJsonBtn" type="button" class="sm primary">Download Config JSON</button>
+            <button id="copyJsonBtn" type="button" class="sm">Copy Config JSON</button>
+            <button id="importJsonBtn" type="button" class="sm">Import Pasted JSON</button>
+            <span id="cfgIoMsg" class="muted" style="font-size:12px;align-self:center"></span>
+          </div>
+          <textarea id="cfgJsonBox" placeholder="Click 'Download Config JSON' or paste an exported config JSON here and click 'Import Pasted JSON'..."></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Curated Preset Stacks <small id="presetCount"></small></h2>
+        <p class="muted" style="margin:0 0 12px;font-size:13px">
+          Load a curated multi-provider configuration in one click. <strong>Merge</strong> adds accounts alongside your existing setup; <strong>Replace</strong> switches cleanly to the preset stack.
+        </p>
+        <div class="mp-grid" id="presetGrid"></div>
       </div>
     </div>
 
@@ -247,6 +292,56 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
           </form>
         </div>
         <div class="mp-grid" id="mpCatalog"></div>
+      </div>
+
+      <div class="card" id="planCard">
+        <h2>Ephemeral Cloud Dry-Run Plan Preview <small>Inspect exact provisioning &amp; auto-cleanup commands</small></h2>
+        <form id="planForm">
+          <div class="form-grid">
+            <label class="form-field">Cloud Provider
+              <select id="planProvider">
+                <option value="gcloud">Google Compute Engine (Spot/Ephemeral)</option>
+                <option value="gcp-cloudrun">Google Cloud Run Jobs</option>
+                <option value="gcp-batch">Google Cloud Batch</option>
+                <option value="aws">AWS EC2 &amp; Spot</option>
+                <option value="aws-fargate">AWS ECS Fargate Spot</option>
+                <option value="aws-codebuild">AWS CodeBuild Sandboxes</option>
+                <option value="agentcore">AWS Bedrock AgentCore</option>
+                <option value="hetzner">Hetzner Cloud</option>
+                <option value="digitalocean">DigitalOcean Droplets</option>
+                <option value="modal">Modal Sandboxes</option>
+                <option value="cloudflare">Cloudflare Sandboxes</option>
+                <option value="e2b">E2B Sandboxes</option>
+                <option value="daytona">Daytona Workspaces</option>
+                <option value="vercel">Vercel Sandbox</option>
+                <option value="runpod">RunPod GPU Pods</option>
+                <option value="vultr">Vultr Cloud Compute</option>
+              </select>
+            </label>
+            <label class="form-field">Region / Zone (optional)
+              <input id="planRegion" type="text" placeholder="e.g. us-central1-a / us-east-1">
+            </label>
+            <label class="form-field">Machine Type / Size (optional)
+              <input id="planMachine" type="text" placeholder="e.g. n2-standard-4 / c7g.large">
+            </label>
+            <label class="form-field">Command
+              <input id="planCmd" type="text" value="uname -a && cargo test --locked">
+            </label>
+            <label class="form-field">Spot / Preemptible
+              <select id="planSpot">
+                <option value="true" selected>Yes (Spot / Preemptible)</option>
+                <option value="false">No (On-demand)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center">
+            <button type="submit" class="sm primary">Generate Dry-Run Plan</button>
+            <span id="planMsg" class="muted" style="font-size:12px"></span>
+          </div>
+        </form>
+        <div id="planOutputWrap" class="plan-box" hidden>
+          <pre id="planOutput" style="margin:0"></pre>
+        </div>
       </div>
 
       <div class="card">
@@ -363,6 +458,14 @@ details summary{cursor:pointer;color:var(--accent);font-size:12px}
   </main>
 </div>
 
+<!-- COMMAND PALETTE -->
+<div id="cmdPalette" class="cmd-backdrop" hidden>
+  <div class="cmd-box">
+    <input id="cmdInput" type="search" placeholder="Jump to tab, apply preset, or run action... (Esc to close)">
+    <div id="cmdList" class="cmd-list"></div>
+  </div>
+</div>
+
 <script>
 const $=id=>document.getElementById(id);
 let data=null,paused=false,loading=false,activeTab='overview';
@@ -417,12 +520,13 @@ function tr(cells){
   return row;
 }
 
+function switchTab(tab){
+  activeTab=tab;
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+  document.querySelectorAll('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==tab);
+}
 document.querySelectorAll('.tab').forEach(btn=>{
-  btn.onclick=()=>{
-    activeTab=btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b===btn));
-    document.querySelectorAll('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==activeTab);
-  };
+  btn.onclick=()=>switchTab(btn.dataset.tab);
 });
 
 $('authForm').onsubmit=e=>{e.preventDefault();refresh()};
@@ -436,7 +540,7 @@ $('jobPhaseFilter').onchange=renderJobs;
 $('whSearch').oninput=renderWebhooks;
 $('whSourceFilter').onchange=renderWebhooks;
 
-setInterval(()=>{if($('auto').checked&&!document.hidden&&$('tok').value)refresh()},15000);
+setInterval(()=>{if($('auto').checked&&!document.hidden&&($('tok').value||(data&&!data.auth_required)))refresh()},15000);
 setInterval(()=>{
   for(const n of document.querySelectorAll('[data-until]')){
     n.textContent='retry in '+Math.max(0,Math.ceil((Number(n.dataset.until)-Date.now())/1000))+'s';
@@ -446,7 +550,8 @@ setInterval(()=>{
 async function refresh(action){
   if(loading)return;
   loading=true;
-  const headers={Authorization:'Bearer '+$('tok').value};
+  const headers={};
+  if($('tok').value)headers.Authorization='Bearer '+$('tok').value;
   if(action)headers['X-IC-Action']=action;
   try{
     const r=await fetch('/admin',{method:'POST',headers,redirect:'error',cache:'no-store'});
@@ -458,11 +563,15 @@ async function refresh(action){
     $('liveDot').className='dot '+(paused?'warn':'ok');
     $('admBadge').className='pill '+(paused?'warn':'ok');
     $('admBadge').textContent=paused?'Paused':'Accepting Work';
+    if(data.storage){
+      $('modeBadge').hidden=false;
+      $('modeBadge').textContent=(data.mode==='standalone'?'Standalone':'Cloudflare')+' · '+data.storage.backend;
+    }
     $('toggleAdm').textContent=paused?'Resume admissions':'Pause admissions';
     $('lastSync').textContent='Updated '+new Date().toLocaleTimeString();
     renderAll();
   }catch(e){
-    $('status').textContent='Request failed ('+(e.message||e)+'). Check token and try again.';
+    $('status').textContent=$('tok').value?'Request failed ('+(e.message||e)+'). Check token and try again.':'Enter a viewer or admin token to inspect this coordinator.';
     $('liveDot').className='dot';
   }finally{loading=false}
 }
@@ -474,6 +583,7 @@ function renderAll(){
   renderSpend();
   renderHosts();
   renderJobs();
+  renderPresetsAndStorage();
   renderMarketplace();
   renderInsights();
   renderWebhooks();
@@ -718,6 +828,7 @@ function renderMarketplace(){
   const mp=data.marketplace||{catalog:[],accounts:[]};
   const catalog=mp.catalog||[];
   const accounts=mp.accounts||[];
+  const readyMap=new Map(((data.cloud_providers&&data.cloud_providers.providers)||[]).map(p=>[p.id,p]));
   const q=($('mpSearch').value||'').toLowerCase().trim();
   const filtered=catalog.filter(s=>{
     if(mpCat&&s.category!==mpCat)return false;
@@ -727,12 +838,18 @@ function renderMarketplace(){
   $('mpSummary').textContent=accounts.length+' connected account'+(accounts.length===1?'':'s')+' across '+catalog.length+' catalog services';
   $('mpCatalog').replaceChildren(...filtered.map(svc=>{
     const linked=accounts.filter(a=>a.service===svc.id);
+    const probe=readyMap.get(svc.id);
     const card=el('div','mp-card');
     const head=el('div','mp-card-head');
     const titleWrap=el('div');
     titleWrap.append(el('h3',null,svc.name),el('div','muted',svc.category.replace('_',' ')+(svc.supports_direct_pool?' · direct pool':'')));
-    const badge=pill(linked.length?linked.length+' connected':'available',linked.length?'ok':'muted');
-    head.append(titleWrap,badge);
+    const badgeWrap=el('div','chips');
+    if(probe){
+      badgeWrap.append(pill(probe.ready?'Ready':'Setup Needed',probe.ready?'ok':'warn'));
+      if(probe.pandacode_parity)badgeWrap.append(pill('PandaCode','info'));
+    }
+    badgeWrap.append(pill(linked.length?linked.length+' connected':'available',linked.length?'ok':'muted'));
+    head.append(titleWrap,badgeWrap);
     const caps=el('div','chips');
     for(const c of (svc.capabilities||[]).slice(0,5))caps.append(pill(c,'info'));
     const foot=el('div');
@@ -852,6 +969,157 @@ function renderInsights(){
   ]));
   $('rtEventsTable').replaceChildren(...(evRows.length?evRows:[tr([el('span','muted','No routing telemetry events recorded yet.')])]));
 }
+
+function renderPresetsAndStorage(){
+  const st=data.storage||{backend:'unknown',target:'—',persistent:false,healthy:true,detail:''};
+  $('storageSummary').textContent=st.backend+(st.persistent?' · persistent':' · ephemeral');
+  $('storageDetails').replaceChildren(
+    pill('Mode: '+(data.mode||'cloudflare'),'info'),
+    pill('Backend: '+st.backend,st.healthy?'ok':'err'),
+    pill(st.persistent?'Persistent':'In-Memory',st.persistent?'ok':'warn'),
+    pill(data.auth_required?'Auth Protected':'Local Open Mode',data.auth_required?'ok':'info'),
+    pill('Target: '+st.target,'muted')
+  );
+  $('storageDetailText').textContent=st.detail||'';
+
+  const presets=data.presets||[];
+  const applied=new Set(data.applied_presets||[]);
+  $('presetCount').textContent=presets.length+' built-in stacks';
+  $('presetGrid').replaceChildren(...presets.map(p=>{
+    const card=el('div','preset-card');
+    const head=el('div','mp-card-head');
+    const titleWrap=el('div');
+    titleWrap.append(el('h3',null,p.name),el('div','muted',p.category+' · '+p.recommended_strategy+' · '+p.estimated_cost_note));
+    head.append(titleWrap,pill(applied.has(p.id)?'Applied':p.accounts.length+' providers',applied.has(p.id)?'ok':'info'));
+    const tags=el('div','chips');
+    for(const t of (p.tags||[]).slice(0,5))tags.append(pill(t,'muted'));
+    const actions=el('div','chips');
+    actions.style.marginTop='auto';
+    const mergeBtn=el('button','sm primary','Merge Preset');
+    mergeBtn.type='button';
+    mergeBtn.onclick=async()=>{
+      try{await apiJson('/api/presets/apply','POST',{preset_id:p.id,replace:false});refresh()}catch(err){alert(err.message)}
+    };
+    const repBtn=el('button','sm','Replace All');
+    repBtn.type='button';
+    repBtn.onclick=async()=>{
+      if(!confirm('Replace all existing marketplace accounts with preset "'+p.name+'"?'))return;
+      try{await apiJson('/api/presets/apply','POST',{preset_id:p.id,replace:true});refresh()}catch(err){alert(err.message)}
+    };
+    actions.append(mergeBtn,repBtn);
+    card.append(head,el('p',null,p.tagline),tags,actions);
+    return card;
+  }));
+}
+
+$('exportJsonBtn').onclick=async()=>{
+  try{
+    const res=await apiJson('/api/config/export','GET');
+    const txt=JSON.stringify(res,null,2);
+    $('cfgJsonBox').value=txt;
+    const blob=new Blob([txt],{type:'application/json'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='instantcompute-config.json';
+    a.click();
+    $('cfgIoMsg').textContent='Downloaded instantcompute-config.json';
+  }catch(err){$('cfgIoMsg').textContent='Export failed: '+err.message}
+};
+$('copyJsonBtn').onclick=async()=>{
+  try{
+    const res=await apiJson('/api/config/export','GET');
+    const txt=JSON.stringify(res,null,2);
+    $('cfgJsonBox').value=txt;
+    await navigator.clipboard.writeText(txt);
+    $('cfgIoMsg').textContent='Copied config JSON to clipboard.';
+  }catch(err){$('cfgIoMsg').textContent='Copy failed: '+err.message}
+};
+$('importJsonBtn').onclick=async()=>{
+  const raw=$('cfgJsonBox').value.trim();
+  if(!raw){$('cfgIoMsg').textContent='Paste a config JSON first.';return}
+  try{
+    const parsed=JSON.parse(raw);
+    await apiJson('/api/config/import','POST',parsed);
+    $('cfgIoMsg').textContent='Imported and persisted config.';
+    refresh();
+  }catch(err){$('cfgIoMsg').textContent='Import failed: '+err.message}
+};
+
+$('planForm').onsubmit=async e=>{
+  e.preventDefault();
+  $('planMsg').textContent='Generating plan...';
+  const cmdStr=$('planCmd').value.trim()||'uname -a';
+  try{
+    const res=await apiJson('/api/providers/plan','POST',{
+      provider:$('planProvider').value,
+      region:$('planRegion').value.trim()||null,
+      machine_type:$('planMachine').value.trim()||null,
+      spot:$('planSpot').value==='true',
+      command:['sh','-c',cmdStr]
+    });
+    $('planOutputWrap').hidden=false;
+    const p=res.plan||res;
+    $('planOutput').textContent=
+      '# '+p.provider+' ('+p.job_name+')\n'+
+      '# '+p.notes+'\n\n'+
+      'PROVISION:\n  '+p.provision_cmd.join(' ')+'\n\n'+
+      (p.cleanup_cmd?'CLEANUP:\n  '+p.cleanup_cmd.join(' '):'CLEANUP:\n  (auto-reclaimed on exit)');
+    $('planMsg').textContent='Dry-run plan ready.';
+  }catch(err){
+    $('planMsg').textContent='Plan error: '+err.message;
+  }
+};
+
+// Command Palette (Cmd/Ctrl+K)
+function buildCmdActions(){
+  const items=[
+    {label:'Go to Overview',kbd:'Tab',run:()=>switchTab('overview')},
+    {label:'Go to Presets & Config',kbd:'Tab',run:()=>switchTab('presets')},
+    {label:'Go to Providers & Marketplace',kbd:'Tab',run:()=>switchTab('marketplace')},
+    {label:'Go to Jobs & Runs',kbd:'Tab',run:()=>switchTab('jobs')},
+    {label:'Go to Hosts & Capacity',kbd:'Tab',run:()=>switchTab('hosts')},
+    {label:'Go to Insights & Replay',kbd:'Tab',run:()=>switchTab('insights')},
+    {label:'Go to Webhooks & Events',kbd:'Tab',run:()=>switchTab('webhooks')},
+    {label:'Refresh Coordinator State',kbd:'Action',run:()=>refresh()},
+    {label:'Export Config JSON',kbd:'Action',run:()=>{switchTab('presets');$('exportJsonBtn').click()}}
+  ];
+  for(const p of ((data&&data.presets)||[])){
+    items.push({
+      label:'Apply Preset: '+p.name,
+      kbd:p.category,
+      run:async()=>{switchTab('presets');await apiJson('/api/presets/apply','POST',{preset_id:p.id,replace:false});refresh()}
+    });
+  }
+  return items;
+}
+function openCmdPalette(){
+  $('cmdPalette').hidden=false;
+  $('cmdInput').value='';
+  renderCmdList();
+  $('cmdInput').focus();
+}
+function closeCmdPalette(){$('cmdPalette').hidden=true}
+function renderCmdList(){
+  const q=($('cmdInput').value||'').toLowerCase().trim();
+  const items=buildCmdActions().filter(i=>!q||i.label.toLowerCase().includes(q)||i.kbd.toLowerCase().includes(q));
+  $('cmdList').replaceChildren(...items.map(i=>{
+    const b=el('button','cmd-item');
+    b.type='button';
+    b.append(el('span',null,i.label),el('span','cmd-kbd',i.kbd));
+    b.onclick=()=>{closeCmdPalette();i.run()};
+    return b;
+  }));
+}
+$('cmdOpenBtn').onclick=openCmdPalette;
+$('cmdInput').oninput=renderCmdList;
+$('cmdPalette').onclick=e=>{if(e.target===$('cmdPalette'))closeCmdPalette()};
+document.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCmdPalette()}
+  else if(e.key==='Escape'&&!$('cmdPalette').hidden)closeCmdPalette();
+});
+
+// Auto-connect immediately for standalone/local open mode
+refresh();
 </script>
 </body>
 </html>

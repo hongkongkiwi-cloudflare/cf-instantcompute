@@ -7,6 +7,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod billing;
+pub mod cloud;
+pub mod dashboard;
+pub mod storage;
 #[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Admission {
@@ -384,6 +387,14 @@ impl Config {
                     "Sandbox provider needs a key and snapshot"
                 ),
                 "instabox" => ensure!(a.key_env.as_deref().is_some_and(safe_id), "missing key_env"),
+                p if cloud::is_cloud_provider(p) => {
+                    if !cloud::cli_auth_optional(p) {
+                        ensure!(
+                            a.key_env.as_deref().is_some_and(safe_id),
+                            "cloud provider '{p}' requires key_env"
+                        );
+                    }
+                }
                 _ => anyhow::bail!("unknown provider"),
             }
             for p in &a.pools {
