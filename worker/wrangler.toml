@@ -19,3 +19,12 @@ DASHBOARD_ENABLED = "true"
 CONFIG_API_ENABLED = "true"
 MCP_ENABLED = "true"
 TELEMETRY_ENABLED = "true"
+
+# Optional Cloudflare D1 database for SQL replication alongside Durable Object SQLite:
+#   npx wrangler d1 create instantcompute
+#   npx wrangler d1 migrations apply instantcompute --remote
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "instantcompute"
+# database_id = "<your-d1-database-id>"
+# migrations_dir = "migrations"

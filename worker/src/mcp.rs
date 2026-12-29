@@ -360,16 +360,49 @@ impl Scheduler {
     }
 
     pub(crate) async fn load_marketplace(&self) -> Result<MarketplaceState> {
-        Ok(self
+        if let Some(mp) = self
             .state
             .storage()
             .get::<MarketplaceState>("marketplace")
             .await?
-            .unwrap_or_default())
+        {
+            return Ok(mp);
+        }
+        // Optional Cloudflare D1 fallback when a `DB` binding is configured in wrangler.toml.
+        if let Ok(db) = self.env.d1("DB") {
+            let stmt = db.prepare("SELECT v FROM ic_kv WHERE k = 'marketplace' LIMIT 1");
+            if let Ok(Some(row)) = stmt.first::<serde_json::Value>(None).await
+                && let Some(raw) = row.get("v").and_then(|v| v.as_str())
+                && let Ok(mp) = serde_json::from_str::<MarketplaceState>(raw)
+            {
+                return Ok(mp);
+            }
+        }
+        Ok(MarketplaceState::default())
     }
 
     pub(crate) async fn save_marketplace(&self, mp: &MarketplaceState) -> Result<()> {
-        self.state.storage().put("marketplace", mp).await
+        self.state.storage().put("marketplace", mp).await?;
+        // Mirror to Cloudflare D1 if `DB` binding is configured.
+        if let Ok(db) = self.env.d1("DB")
+            && let Ok(raw) = serde_json::to_string(mp)
+        {
+            let ts = (worker::Date::now().as_millis() / 1000) as i64;
+            if let Ok(stmt) = db
+                .prepare(
+                    "INSERT INTO ic_kv (k, v, updated_at) VALUES ('marketplace', ?1, ?2) \
+                     ON CONFLICT(k) DO UPDATE SET v = excluded.v, updated_at = excluded.updated_at",
+                )
+                .bind(&[raw.into(), (ts as f64).into()])
+            {
+                let _ = stmt.run().await;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn d1_bound(&self) -> bool {
+        self.env.d1("DB").is_ok()
     }
 
     pub(crate) async fn load_routing_events(&self) -> Result<Vec<RoutingEvent>> {

@@ -202,6 +202,41 @@ enum Cmd {
     /// Generic external provider plugin management
     #[command(subcommand)]
     Plugin(runner::plugin::PluginCommand),
+    /// Run ephemeral jobs and check readiness across GCP, AWS, Cloud VM, and Sandbox providers
+    #[command(subcommand)]
+    Cloud(runner::cloud::CloudCommand),
+    /// Start an optional local web dashboard (opens in browser; shares the Worker UI)
+    Ui {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// State backend URL: sqlite:///path.db, postgres://..., redis://..., file://..., or memory://
+        #[arg(long, env = "IC_STORAGE_URL")]
+        storage: Option<String>,
+        /// Do not automatically open the dashboard URL in a browser
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Run InstantCompute as a hostable standalone server (Docker/K8s/bare-metal with SQLite, Postgres, or Redis)
+    Server {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value = "0.0.0.0:8787", env = "IC_BIND")]
+        bind: String,
+        /// State backend URL: sqlite:///data/ic.db, postgres://..., redis://..., file://..., or memory://
+        #[arg(long, env = "IC_STORAGE_URL")]
+        storage: Option<String>,
+        /// Bearer token required for mutating/admin API endpoints
+        #[arg(long, env = "ADMIN_TOKEN")]
+        admin_token: Option<String>,
+        /// Optional read-only viewer Bearer token
+        #[arg(long, env = "VIEWER_TOKEN")]
+        viewer_token: Option<String>,
+        /// Optional Access-Control-Allow-Origin header (e.g. '*' or 'https://ops.example.com')
+        #[arg(long, env = "IC_CORS_ORIGIN")]
+        cors_origin: Option<String>,
+    },
     /// Manage QEMU VMs and LXC containers on Proxmox VE
     #[command(subcommand)]
     Proxmox(runner::proxmox::ProxmoxCommand),
@@ -830,6 +865,46 @@ fn main() -> Result<std::process::ExitCode> {
         }
         Cmd::Plugin(cmd) => {
             cmd.execute()?;
+            0
+        }
+        Cmd::Cloud(cmd) => {
+            runner::cloud::run_command(cmd)?;
+            0
+        }
+        Cmd::Ui {
+            file,
+            bind,
+            storage,
+            no_open,
+        } => {
+            runner::dashboard::serve_with_options(runner::dashboard::ServeOptions {
+                config_file: file.clone(),
+                bind: bind.clone(),
+                storage_url: storage.clone(),
+                admin_token: None,
+                viewer_token: None,
+                cors_origin: None,
+                open_browser: !*no_open,
+            })?;
+            0
+        }
+        Cmd::Server {
+            file,
+            bind,
+            storage,
+            admin_token,
+            viewer_token,
+            cors_origin,
+        } => {
+            runner::dashboard::serve_with_options(runner::dashboard::ServeOptions {
+                config_file: file.clone(),
+                bind: bind.clone(),
+                storage_url: storage.clone(),
+                admin_token: admin_token.clone(),
+                viewer_token: viewer_token.clone(),
+                cors_origin: cors_origin.clone(),
+                open_browser: false,
+            })?;
             0
         }
         Cmd::Proxmox(cmd) => {

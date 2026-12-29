@@ -281,6 +281,11 @@ pub fn providers() {
     ] {
         println!("{name:12} {mode:18} {platform}");
     }
+    println!();
+    println!("Cloud & ephemeral providers (`ic cloud list` / `ic cloud check` / `ic cloud run`):");
+    for p in super::cloud::CLOUD_PROVIDERS {
+        println!("{:14} {:24} {}", p.id, p.mode, p.platforms);
+    }
 }
 pub fn init(path: &Path, agent: &str, repo: Option<&str>, local_only: bool) -> Result<()> {
     ensure!(safe_id(agent) && agent.len() <= 32, "invalid agent");
