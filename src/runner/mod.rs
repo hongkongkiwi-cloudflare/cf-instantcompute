@@ -37,10 +37,18 @@ impl Admission {
         Ok(true)
     }
 }
+pub mod analytics;
 pub mod batch;
+pub mod cache;
 pub mod ci;
+pub mod notify;
+pub mod plugin;
+pub mod policy;
+pub mod proxmox;
+pub mod ssh_host;
 pub mod tools;
 pub mod tunnel;
+pub mod workspace;
 pub use billing::reconcile;
 mod daytona;
 mod direct;
@@ -66,6 +74,16 @@ struct Config {
     local_only: bool,
     repository: Option<String>,
     daily_budget_cents: Option<u64>,
+    #[serde(default)]
+    budget_policy: Option<policy::BudgetPolicy>,
+    #[serde(default)]
+    scheduling: Option<policy::SchedulingPolicy>,
+    #[serde(default)]
+    trust: Option<policy::TrustConfig>,
+    #[serde(default)]
+    cache: Option<cache::CacheConfig>,
+    #[serde(default)]
+    notifications: Option<notify::NotificationConfig>,
     accounts: Vec<Source>,
 }
 #[derive(schemars::JsonSchema, Deserialize)]
@@ -313,6 +331,18 @@ impl Config {
                     && !matches!(b, "." | "..")),
                 "expected owner/repository"
             )
+        }
+        if let Some(sched) = &self.scheduling {
+            sched.validate()?;
+        }
+        if let Some(trust) = &self.trust {
+            trust.validate()?;
+        }
+        if let Some(cache) = &self.cache {
+            cache.validate()?;
+        }
+        if let Some(notify) = &self.notifications {
+            notify.validate()?;
         }
         if self.local_only {
             ensure!(

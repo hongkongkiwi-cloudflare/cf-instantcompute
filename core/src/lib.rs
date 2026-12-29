@@ -1,5 +1,7 @@
 //! Shared, deterministic routing. Provider credentials never enter the scheduler.
+pub mod marketplace;
 mod quota;
+pub mod telemetry;
 pub use quota::StartLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,7 +25,7 @@ pub enum Provider {
     Instabox,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pool {
     pub accounts: Vec<Account>,
@@ -32,7 +34,7 @@ pub struct Pool {
     #[serde(default)]
     pub pooling_approved: bool,
 }
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Strategy {
     #[default]
@@ -88,7 +90,7 @@ impl Capacity {
         Some(score)
     }
 }
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     pub account: Option<String>,

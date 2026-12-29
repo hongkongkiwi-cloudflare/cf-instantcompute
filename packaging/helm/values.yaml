@@ -1,0 +1,24 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/hongkongkiwi-cloudflare/cf-instantcompute
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+config:
+  agent: "k8s-runner"
+  localOnly: false
+  configMapName: "instantcompute-config"
+  secretName: "instantcompute-secrets"

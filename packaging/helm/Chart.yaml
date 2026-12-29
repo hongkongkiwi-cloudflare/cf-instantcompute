@@ -1,0 +1,6 @@
+apiVersion: v2
+name: instantcompute
+description: Generic Helm chart for deploying InstantCompute runner pools on Kubernetes
+type: application
+version: 0.9.0
+appVersion: "0.9.0"

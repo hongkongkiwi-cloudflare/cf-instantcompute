@@ -1,0 +1,62 @@
+---
+- name: Install and configure InstantCompute runner
+  hosts: instantcompute_runners
+  become: true
+  vars:
+    ic_version: "0.9.0"
+    ic_user: "instantcompute"
+    ic_config_dir: "/etc/instantcompute"
+    ic_state_dir: "/var/lib/instantcompute"
+  tasks:
+    - name: Create dedicated service account
+      ansible.builtin.user:
+        name: "{{ ic_user }}"
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Ensure configuration and state directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ ic_user }}"
+        group: "{{ ic_user }}"
+        mode: "0750"
+      loop:
+        - "{{ ic_config_dir }}"
+        - "{{ ic_state_dir }}"
+
+    - name: Install systemd unit for InstantCompute
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/instantcompute.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=InstantCompute Runner Agent
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          User={{ ic_user }}
+          Group={{ ic_user }}
+          WorkingDirectory={{ ic_state_dir }}
+          ExecStart=/usr/local/bin/ic runner --config {{ ic_config_dir }}/runner.local.json
+          Restart=on-failure
+          RestartSec=10
+          NoNewPrivileges=true
+          PrivateTmp=true
+          ProtectSystem=strict
+          ReadWritePaths={{ ic_state_dir }}
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Reload systemd
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+        name: instantcompute
+        enabled: true
+        state: started

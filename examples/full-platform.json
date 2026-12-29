@@ -1,0 +1,83 @@
+{
+  "agent": "platform-runner",
+  "local_only": true,
+  "budget_policy": {
+    "allow_overages": false,
+    "allow_paid_starts": false,
+    "unknown_cost": "deny",
+    "monthly_budget_cents": 0
+  },
+  "scheduling": {
+    "strategy": "lowest_cost",
+    "prefer_warm_hosts": true,
+    "bin_packing": true,
+    "spot_enabled": false,
+    "windows": [
+      {
+        "name": "business-hours",
+        "start_hour_utc": 8,
+        "end_hour_utc": 18,
+        "days": [1, 2, 3, 4, 5],
+        "min_warm_hosts": 1,
+        "max_hosts": 2,
+        "idle_seconds": 600
+      }
+    ]
+  },
+  "trust": {
+    "internal": {
+      "isolation": "container",
+      "reuse_host": true,
+      "shared_capacity": true,
+      "secrets": true,
+      "network": "full",
+      "block_cloud_metadata": true,
+      "max_runtime_seconds": 3600
+    },
+    "external": {
+      "isolation": "microvm",
+      "reuse_host": false,
+      "shared_capacity": false,
+      "secrets": false,
+      "network": "restricted",
+      "egress_allowlist": ["github.com", "crates.io", "registry.npmjs.org"],
+      "block_cloud_metadata": true,
+      "max_runtime_seconds": 1800
+    }
+  },
+  "cache": {
+    "backend": "local",
+    "max_size_gb": 50,
+    "retention_days": 14,
+    "sccache": true,
+    "buildkit": true,
+    "cargo": true,
+    "npm": true,
+    "go": true,
+    "pip": true
+  },
+  "notifications": {
+    "slack_webhook_env": "IC_SLACK_WEBHOOK",
+    "events": ["budget_exceeded", "cleanup_failed", "provider_outage"]
+  },
+  "accounts": [
+    {
+      "name": "local-docker",
+      "provider": "docker",
+      "pools": [
+        {
+          "name": "default",
+          "label": "instantcompute-shared-linux-x64",
+          "max_hosts": 1,
+          "shared": {
+            "mode": "concurrent",
+            "slots": 2,
+            "cpus": 2,
+            "memory_mib": 4096,
+            "image": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 
 **Choose where a job runs before it spends a start.** `ic` is a Rust CLI and GitHub Action for routing work across authorized compute workspaces. Run it locally, or deploy the optional Cloudflare Worker when several repositories compete for the same capacity.
 
-[Quick start](#quick-start) · [GitHub Actions](#github-actions) · [Cloudflare setup](docs/cloudflare.md) · [Ephemeral runners](docs/runners.md) · [Development](CONTRIBUTING.md)
+[Quick start](#quick-start) · [GitHub Actions](#github-actions) · [Cloudflare setup](docs/cloudflare.md) · [Ephemeral runners](docs/runners.md) · [Webhooks (optional)](docs/webhooks.md) · [Development](CONTRIBUTING.md)
 
 Suppose a workspace includes 500 starts today and you keep 10 in reserve. At 489 starts, one more test job fits. At 490, the Action sends the job to `ubuntu-latest`. The CLI leaves an existing machine where it is, so you can still inspect it, download artifacts or delete it.
 
