@@ -1,75 +1,857 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InstantCompute · Operations</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InstantCompute · Operations Dashboard</title>
 <style>
-body{margin:auto;max-width:1080px;background:#0c1924;color:#ebf3f8;font:16px system-ui;padding:5vw}header,form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}b{color:#59dfbd}h1{letter-spacing:-1px}h2{font-size:18px;margin-top:36px}p,th{color:#9eb5c5}input,button{padding:12px;border:1px solid #425564;background:#132a39;color:inherit;border-radius:6px}button{background:#59dfbd;color:#0c1924;font-weight:bold;cursor:pointer}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}td,th{border-bottom:1px solid #263e50;padding:14px 12px;font-size:14px}section{overflow:auto}th{font-weight:500}progress{accent-color:#59dfbd}
+:root{
+  --bg:#0b0f17;--surface:#111827;--surface2:#161f30;--border:#243044;
+  --text:#e6edf3;--muted:#8b9bb4;--accent:#38bdf8;--accent-bg:#0c2d48;
+  --ok:#34d399;--ok-bg:#064e3b;--warn:#fbbf24;--warn-bg:#451a03;
+  --err:#f87171;--err-bg:#450a0a;--info:#a78bfa;--info-bg:#2e1065;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1320px;margin:0 auto;padding:20px 24px 48px}
+header.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:10px}
+.brand h1{font-size:18px;margin:0;letter-spacing:-0.2px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.warn{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+form.auth{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+input[type=password],input[type=search],select{
+  background:var(--surface);border:1px solid var(--border);color:var(--text);
+  border-radius:8px;padding:7px 11px;font:inherit;outline:none
+}
+input:focus,select:focus{border-color:var(--accent)}
+button{
+  background:var(--surface2);border:1px solid var(--border);color:var(--text);
+  border-radius:8px;padding:7px 13px;font:inherit;font-weight:600;cursor:pointer;
+  transition:border-color .15s,background .15s
+}
+button:hover{border-color:var(--accent);background:#1b263b}
+button.primary{background:var(--accent-bg);border-color:var(--accent);color:#bae6fd}
+button.danger{background:var(--err-bg);border-color:#7f1d1d;color:#fecaca}
+button.sm{padding:4px 9px;font-size:12px}
+.status-bar{margin:12px 0 0;color:var(--muted);font-size:13px;min-height:18px}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:18px 0 14px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{background:transparent;border:1px solid transparent;color:var(--muted);padding:7px 13px;border-radius:8px;font-weight:600}
+.tab.active{background:var(--surface2);border-color:var(--border);color:var(--text)}
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin-bottom:20px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.kpi .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.kpi .val{font-size:24px;font-weight:700;margin-top:4px;letter-spacing:-0.4px}
+.kpi .sub{font-size:12px;color:var(--muted);margin-top:4px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 18px;margin-bottom:16px}
+.card h2{font-size:14px;margin:0 0 12px;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h2 small{font-weight:400;color:var(--muted);font-size:12px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.3px}
+tr:last-child td{border-bottom:0}
+tr:hover td{background:rgba(56,189,248,.04)}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent}
+.pill.ok{background:var(--ok-bg);color:var(--ok);border-color:#065f46}
+.pill.warn{background:var(--warn-bg);color:var(--warn);border-color:#78350f}
+.pill.err{background:var(--err-bg);color:var(--err);border-color:#7f1d1d}
+.pill.info{background:var(--accent-bg);color:var(--accent);border-color:#075985}
+.pill.purple{background:var(--info-bg);color:var(--info);border-color:#4c1d95}
+.pill.muted{background:var(--surface2);color:var(--muted);border-color:var(--border)}
+.bar-wrap{display:flex;align-items:center;gap:8px;min-width:120px}
+.bar{flex:1;height:7px;background:var(--surface2);border-radius:999px;overflow:hidden;border:1px solid var(--border)}
+.bar > i{display:block;height:100%;background:var(--accent);border-radius:999px}
+.bar.ok > i{background:var(--ok)}
+.bar.warn > i{background:var(--warn)}
+.bar.err > i{background:var(--err)}
+.spend-row{display:flex;align-items:center;gap:10px;margin:6px 0;font-size:12px}
+.spend-row .day{width:84px;color:var(--muted);font-variant-numeric:tabular-nums}
+.spend-row .amt{width:64px;text-align:right;font-variant-numeric:tabular-nums}
+.filter-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.filter-row input{flex:1;min-width:180px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px}
+.muted{color:var(--muted)}
+.empty{color:var(--muted);font-size:13px;padding:12px 0}
+pre{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;overflow:auto;font-size:11px;margin:6px 0 0;max-height:220px}
+details summary{cursor:pointer;color:var(--accent);font-size:12px}
+.mp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:12px;margin-bottom:16px}
+.mp-card{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.mp-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.mp-card h3{margin:0;font-size:14px;font-weight:700}
+.mp-card p{margin:0;font-size:12px;color:var(--muted);line-height:1.45}
+.mp-form{background:var(--surface2);border:1px solid var(--accent);border-radius:10px;padding:14px;margin-bottom:16px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:10px 0}
+.form-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.form-field input,.form-field select{width:100%}
+.bn-item{border:1px solid var(--border);background:var(--surface2);border-radius:8px;padding:10px 12px;margin-bottom:8px}
+.bn-item strong{font-size:13px}
+.bn-item p{margin:4px 0 0;font-size:12px;color:var(--muted)}
+.cat-btn.active{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+[hidden]{display:none!important}
 </style>
-<header><h1>Instant<b>Compute</b></h1><form><input type=password placeholder="Viewer or administrator token" required autocomplete=off aria-label="Viewer or administrator token"><button>Refresh</button></form></header>
-<p role=status>Enter a viewer or administrator token to view this deployment.</p>
-<main hidden>
-<header><strong id="summary"></strong><button id="toggle">Pause admissions</button></header>
-<p id="budget"></p><label><input id="auto" type="checkbox"> Refresh every 30 seconds</label>
-<section id="hosts"></section><p id="reuse"></p>
-<h2>Daily runner reservations</h2><section id="history"></section>
-<section id="windows"></section><h2>Provider capacity</h2><section><table><thead><tr><th>Workspace<th>Health<th>Daily usage<th>Remaining<th>Reserve<th>Next start (USD)<th>Extra starts</thead><tbody></tbody></table></section>
-<section id="details"></section><h2>Recent runner jobs</h2><section><table><thead><tr><th>Queued<th>Runner<th>Repository<th>Size<th>Account<th>Phase<th>Queue<th>Duration<th>Result</thead><tbody></tbody></table></section></main>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span id="liveDot" class="dot"></span>
+      <h1>InstantCompute</h1>
+      <span id="admBadge" class="pill muted">Disconnected</span>
+    </div>
+    <form id="authForm" class="auth">
+      <input id="tok" type="password" autocomplete="off" placeholder="Viewer or admin token">
+      <button type="submit" class="primary">Connect</button>
+    </form>
+  </header>
+  <p id="status" class="status-bar" role="status">Enter a viewer or admin token to inspect this coordinator.</p>
+
+  <main id="app" hidden>
+    <div class="toolbar">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="overview">Overview</button>
+        <button class="tab" data-tab="jobs">Jobs &amp; Runs</button>
+        <button class="tab" data-tab="hosts">Hosts &amp; Capacity</button>
+        <button class="tab" data-tab="marketplace">Marketplace</button>
+        <button class="tab" data-tab="insights">Insights &amp; Replay</button>
+        <button class="tab" data-tab="webhooks">Webhooks &amp; Events</button>
+      </div>
+      <div class="controls">
+        <span id="lastSync"></span>
+        <label><input id="auto" type="checkbox" checked> Auto-refresh (15s)</label>
+        <button id="refreshBtn" type="button" class="sm">Refresh</button>
+        <button id="toggleAdm" type="button" class="sm danger">Pause admissions</button>
+      </div>
+    </div>
+
+    <section class="kpis" id="kpis"></section>
+
+    <!-- OVERVIEW TAB -->
+    <div data-panel="overview">
+      <div class="grid2">
+        <div class="card">
+          <h2>Provider Capacity <small id="acctSummary"></small></h2>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Account</th><th>Health</th><th>Daily Usage</th><th>Reserve</th><th>Next Start</th><th>Action</th></tr></thead>
+              <tbody id="ovAccounts"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Daily Spend &amp; Budget <small id="budgetLabel"></small></h2>
+          <div id="spendBars"></div>
+          <div id="windowRules" style="margin-top:12px"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Recent Jobs <small id="ovJobsCount"></small></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Runner</th><th>Repository</th><th>Size / Route</th><th>Account</th><th>Phase</th><th>Webhook</th><th>Queue</th><th>Duration</th><th>Result</th></tr></thead>
+            <tbody id="ovJobs"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- JOBS TAB -->
+    <div data-panel="jobs" hidden>
+      <div class="card">
+        <h2>All Jobs &amp; Runs <small id="jobsCount"></small></h2>
+        <div class="filter-row">
+          <input id="jobSearch" type="search" placeholder="Filter by repo, runner, account, label, machine...">
+          <select id="jobPhaseFilter">
+            <option value="">All phases</option>
+            <option value="waiting">waiting</option>
+            <option value="creating">creating</option>
+            <option value="boot">boot</option>
+            <option value="running">running</option>
+            <option value="delete">delete</option>
+            <option value="done">done</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Queued</th><th>Runner</th><th>Repository</th><th>Label / Route</th><th>Account</th><th>Machine</th><th>Phase</th><th>Webhook</th><th>Queue</th><th>Duration</th><th>Result</th></tr></thead>
+            <tbody id="allJobs"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- HOSTS & CAPACITY TAB -->
+    <div data-panel="hosts" hidden>
+      <div class="card">
+        <h2>Live Fleet Hosts <small id="hostsSummary"></small></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Host</th><th>Status</th><th>Slots</th><th>CPU</th><th>Free RAM</th><th>Free Disk</th><th>Last Seen</th></tr></thead>
+            <tbody id="hostsTable"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Provider Accounts &amp; Raw Quotas</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Account</th><th>Health</th><th>Daily</th><th>Remaining</th><th>Reserve</th><th>Next Start</th><th>Raw Quota</th><th>Control</th></tr></thead>
+            <tbody id="capAccounts"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- MARKETPLACE TAB -->
+    <div data-panel="marketplace" hidden>
+      <div class="card">
+        <h2>Service Marketplace <small id="mpSummary">Add one or more accounts per service to include them in live routing</small></h2>
+        <div class="filter-row">
+          <div class="chips" id="mpCatFilters">
+            <button type="button" class="sm cat-btn active" data-cat="">All</button>
+            <button type="button" class="sm cat-btn" data-cat="compute">Compute</button>
+            <button type="button" class="sm cat-btn" data-cat="self_hosted">Self-Hosted</button>
+            <button type="button" class="sm cat-btn" data-cat="ci_platform">CI Platforms</button>
+            <button type="button" class="sm cat-btn" data-cat="cache">Shared Cache</button>
+          </div>
+          <input id="mpSearch" type="search" placeholder="Search services, capabilities, providers...">
+        </div>
+        <div id="mpFormWrap" class="mp-form" hidden>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <strong id="mpFormTitle">Add Service Account</strong>
+            <button type="button" class="sm" id="mpFormCancel">Cancel</button>
+          </div>
+          <form id="mpAccountForm">
+            <input type="hidden" id="mpSvcId">
+            <div class="form-grid">
+              <label class="form-field">Account Slug (unique)<input id="mpAcctId" required placeholder="e.g. instabox-burst"></label>
+              <label class="form-field">Display Label<input id="mpAcctLabel" required placeholder="e.g. InstaBox Burst Pool"></label>
+              <label class="form-field">Worker Secret Env Name (never raw key)<input id="mpAcctKeyEnv" placeholder="e.g. IB_SECONDARY"></label>
+              <label class="form-field">Endpoint URL (optional)<input id="mpAcctEndpoint" placeholder="https://... or ssh://..."></label>
+              <label class="form-field">Runner / Fleet Label (optional)<input id="mpAcctRunner" placeholder="e.g. instabox-medium"></label>
+              <label class="form-field">Priority (lower = preferred)<input id="mpAcctPriority" type="number" value="100" min="1"></label>
+              <label class="form-field">Reserve Starts<input id="mpAcctReserve" type="number" value="0" min="0"></label>
+              <label class="form-field">Daily Limit (optional)<input id="mpAcctDailyLimit" type="number" min="0" placeholder="unlimited"></label>
+              <label class="form-field">Est. Cost / Start (cents)<input id="mpAcctCost" type="number" min="0" placeholder="e.g. 5"></label>
+              <label class="form-field">Tags (comma-separated)<input id="mpAcctTags" placeholder="burst, reuse, shared"></label>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
+              <button type="submit" class="primary sm">Save Account to Routing Pool</button>
+              <span id="mpFormMsg" class="muted" style="font-size:12px"></span>
+            </div>
+          </form>
+        </div>
+        <div class="mp-grid" id="mpCatalog"></div>
+      </div>
+
+      <div class="card">
+        <h2>Connected Service Accounts <small id="mpAcctCount"></small></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Account ID</th><th>Service</th><th>Label</th><th>Secret Env / Endpoint</th><th>Priority</th><th>Reserve / Limit</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="mpAccountsTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- INSIGHTS & REPLAY TAB -->
+    <div data-panel="insights" hidden>
+      <div class="card">
+        <h2>Optional Modules &amp; MCP Server <small id="featSummary"></small></h2>
+        <div class="chips" id="featurePills" style="margin-bottom:10px"></div>
+        <div style="font-size:12px;color:var(--muted)">Connect coding agents to live insights, bottleneck detection, marketplace management, and strategy replay:</div>
+        <pre id="mcpSnippet"></pre>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h2>Routing Policy &amp; Shadow Strategy <small id="policyEffective"></small></h2>
+          <form id="routingPolicyForm">
+            <div class="form-grid">
+              <label class="form-field">Active Strategy
+                <select id="rpStrategy">
+                  <option value="">Default (from POOL)</option>
+                  <option value="cheapest">cheapest</option>
+                  <option value="balanced">balanced</option>
+                  <option value="priority">priority</option>
+                </select>
+              </label>
+              <label class="form-field">Shadow Strategy (log-only evaluation)
+                <select id="rpShadow">
+                  <option value="">None</option>
+                  <option value="cheapest">cheapest</option>
+                  <option value="balanced">balanced</option>
+                  <option value="priority">priority</option>
+                </select>
+              </label>
+              <label class="form-field">Multi-Account Pooling
+                <select id="rpPooling">
+                  <option value="">Auto</option>
+                  <option value="true">Approved</option>
+                  <option value="false">Disabled</option>
+                </select>
+              </label>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <button type="submit" class="primary sm">Apply Routing Policy</button>
+              <span id="rpMsg" class="muted" style="font-size:12px"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Detected Bottlenecks <small id="bnCount"></small></h2>
+          <div id="bnList"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Historical Strategy Replay <small id="replaySummary"></small></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Strategy</th><th>Placed</th><th>Reused</th><th>Fallbacks</th><th>Est. Cost</th><th>Avoided Cost</th><th>Savings vs Baseline</th><th>Max Util</th><th>Rationale</th></tr></thead>
+            <tbody id="replayTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Recent Routing Events <small id="rtEventsCount"></small></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Kind</th><th>Strategy</th><th>Account</th><th>Shadow</th><th>Outcome</th><th>Latency</th><th>Reason</th></tr></thead>
+            <tbody id="rtEventsTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- WEBHOOKS TAB -->
+    <div data-panel="webhooks" hidden>
+      <div class="card">
+        <h2>Optional Webhook Receivers <small>Polling works without webhooks</small></h2>
+        <p class="muted" style="margin:0 0 10px;font-size:13px">
+          Webhooks are 100% optional. Configure secrets in Worker env (<span class="mono">INSTABOX_WEBHOOK_SECRETS</span>, <span class="mono">PROVIDER_WEBHOOK_SECRETS</span>, <span class="mono">CI_WEBHOOK_SECRETS</span>) to enable real-time push events alongside existing polling.
+        </p>
+        <div style="margin-bottom:8px"><strong style="font-size:12px;color:var(--muted)">PROVIDER RECEIVERS:</strong> <span id="cfgProviders" class="chips" style="margin-top:4px"></span></div>
+        <div><strong style="font-size:12px;color:var(--muted)">CI RECEIVERS:</strong> <span id="cfgCi" class="chips" style="margin-top:4px"></span></div>
+      </div>
+      <div class="card">
+        <h2>Live Webhook Event Feed <small id="whCount"></small></h2>
+        <div class="filter-row">
+          <input id="whSearch" type="search" placeholder="Filter by service, account, event, machine, repo, reason...">
+          <select id="whSourceFilter">
+            <option value="">All sources</option>
+            <option value="provider">Provider</option>
+            <option value="ci">CI</option>
+          </select>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Source</th><th>Service / Account</th><th>Event</th><th>State</th><th>Target (Machine / Repo / Job)</th><th>Reason</th></tr></thead>
+            <tbody id="whTable"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
 <script>
-const q=s=>document.querySelector(s),[p,j]=document.querySelectorAll('tbody');
-function elapsed(start,end,live){
-if(!start||(!end&&!live))return null;
-return Math.max(0,(end||Math.floor(Date.now()/1000))-start)+'s'}
-function row(t,values){const r=t.insertRow();for(const v of values)r.insertCell().textContent=v??'—';return r}
-let paused=false,loading=false;
-q('form').onsubmit=e=>{e.preventDefault();refresh()};
-q('#toggle').onclick=()=>{const action=paused?'resume':'pause';if(confirm('Confirm '+action+' for new coordinator admissions?'))refresh(action)};
-setInterval(()=>{if(q('#auto').checked&&!document.hidden)refresh()},30000);
-setInterval(()=>{for(const t of document.querySelectorAll('[data-until]'))t.textContent=' · retry in '+Math.max(0,Math.ceil((Number(t.dataset.until)-Date.now())/1000))+'s'},1000);
-async function refresh(action=''){
-if(loading)return;
-loading=true;
-const headers={Authorization:'Bearer '+q('input').value};
-if(action)headers['X-IC-Action']=action;
-try{const r=await fetch('/admin',{method:'POST',headers,redirect:'error',cache:'no-store'});
-if(!r.ok)throw Error();const d=await r.json();
-p.replaceChildren();j.replaceChildren();
-paused=d.paused;
-const hosts=q('#hosts');hosts.replaceChildren();
-if(Object.keys(d.hosts||{}).length){
-const title=document.createElement('h2');title.textContent='Reporting agents';
-const table=document.createElement('table');hosts.append(title,table);
-row(table,['Account / host','Seen','Busy slots','CPUs','Available MiB','Disk free MiB']);
-for(const [name,m] of Object.entries(d.hosts)){
-const age=Math.max(0,Math.floor(Date.now()/1000)-m.seen);
-row(table,[name,age+'s ago'+(age>180?' (stale)':''),m.active+'/'+m.slots,m.cpus,m.available_mib,m.disk_mib])}}
-q('#reuse').textContent=d.jobs.filter(x=>x.reused).length+' recent assignments on reused hosts · '+d.jobs.filter(x=>x.phase==='waiting').length+' waiting · '+d.jobs.filter(x=>x.result==='failure').length+' failed';
-q('#summary').textContent=paused?'New admissions paused':'Accepting work';
-q('#toggle').textContent=paused?'Resume admissions':'Pause admissions';
-const used=d.spend?.day===d.day?d.spend.used:0;
-q('#budget').textContent=d.daily_cents==null?'No shared runner spending cap':used+' of '+d.daily_cents+' cents reserved today (UTC) · '+(d.daily_cents===0?'Free labels only':'Estimated charges');
-const h=q('#history');h.replaceChildren();
-const days=[...(d.spend?.history||[])];
-if(d.spend)days.push(d.spend);
-if(!days.length)h.textContent='No recorded reservations';
-for(const x of days.reverse()){
-const item=document.createElement('div'),bar=document.createElement('progress');
-bar.max=Math.max(1,d.daily_cents||0,...days.map(v=>v.used));bar.value=x.used;
-item.append(new Date(x.day*86400000).toISOString().slice(0,10)+' ',bar,' '+x.used+' cents');h.append(item)}
-const rules=q('#windows'),details=q('#details');rules.replaceChildren();details.replaceChildren();
-for(const w of d.start_windows||[]){
-const line=document.createElement('p');
-line.textContent='Fleet · '+w.seconds+'s · '+w.used+' / '+w.limit+' starts · '+w.remaining+' remaining';
-if(w.retry_after_seconds!=null){const until=Date.now()+1000*w.retry_after_seconds;
-const t=document.createElement('span');t.dataset.until=until;line.append(t)}
-rules.append(line)}
-for(const a of d.accounts){
-const c=a.capacity,w=c?.windows.find(x=>x.window==='day');
-const limited=c?.windows.some(x=>x.used+(x.window==='day'?a.reserve:0)>=x.included);
-const health=!w?'Unknown':limited?'At limit':c.nextStartUSD!==0||c.extraStarts!=='fail'?'Check pricing':'Available';
-const tr=row(p,[a.name,health,w? w.used+' / '+w.included:'Unavailable',w?Math.max(0,w.included-w.used):null,a.reserve,c?.nextStartUSD,c?.extraStarts]);
-if(w?.included){const bar=document.createElement('progress');bar.max=w.included;bar.value=w.used;tr.cells[2].prepend(bar,' ')}
-const item=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');
-title.textContent=a.name+' · '+(a.tier||'Plan unknown')+' · '+(c?.windows.map(x=>x.window+' '+x.used+'/'+x.included).join(' · ')||'Quota unavailable');
-pre.textContent=JSON.stringify({limits:a.limits,cost:a.cost,machines:a.machines,snapshots:a.snapshots},null,2);
-item.append(title,pre);details.append(item)}
-for(const x of d.jobs.sort((a,b)=>b.queued-a.queued))row(j,[x.queued?new Date(x.queued*1000).toLocaleString():null,x.id,x.repo,x.route&&x.route!==x.label?x.label+' via '+x.route:x.label,x.account,x.phase+(x.retried?' (retried)':''),elapsed(x.queued,x.claimed,x.phase==='waiting'),elapsed(x.claimed,x.finished,!['done','release'].includes(x.phase)),x.result]);
-q('p').textContent=d.jobs.length+' recent jobs · '+d.leases+' capacity reservations · '+new Date().toLocaleTimeString();q('main').hidden=false
-}catch{q('main').hidden=true;q('#auto').checked=false;q('p').textContent='Unable to load data. Check the token and retry.'}finally{loading=false}}
-</script></html>
+const $=id=>document.getElementById(id);
+let data=null,paused=false,loading=false,activeTab='overview';
+
+const fmtDur=(a,b)=>a!=null&&b!=null?Math.max(0,b-a)+'s':'—';
+const fmtTime=s=>s?new Date(s*1000).toLocaleTimeString():'—';
+const fmtDateTime=s=>s?new Date(s*1000).toLocaleString():'—';
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+
+function pill(text,kind='muted'){
+  return el('span','pill '+kind,text);
+}
+function phasePill(p){
+  if(p==='running')return pill(p,'ok');
+  if(p==='boot'||p==='creating'||p==='waiting')return pill(p,'info');
+  if(p==='delete')return pill(p,'warn');
+  if(p==='done')return pill(p,'muted');
+  return pill(p||'—','muted');
+}
+function resultPill(r){
+  if(!r)return el('span','muted','—');
+  if(r==='success'||r==='completed')return pill(r,'ok');
+  if(r==='failure'||r==='failed'||r==='provider_error'||r==='machine_deleted')return pill(r,'err');
+  if(r==='cancelled'||r==='canceled')return pill(r,'warn');
+  return pill(r,'muted');
+}
+function statePill(s){
+  if(!s)return el('span','muted','—');
+  if(s==='started'||s==='running'||s==='completed')return pill(s,'ok');
+  if(s==='suspended'||s==='stopped'||s==='cancelled')return pill(s,'warn');
+  if(s==='error'||s==='failed'||s==='deleted')return pill(s,'err');
+  if(s==='queued'||s==='created')return pill(s,'info');
+  return pill(s,'muted');
+}
+function barEl(used,max,kind=''){
+  const pct=max>0?Math.min(100,Math.round(used/max*100)):0;
+  const k=kind||(pct>=90?'err':pct>=70?'warn':'ok');
+  const wrap=el('div','bar-wrap');
+  const b=el('div','bar '+k);
+  const fill=el('i');fill.style.width=pct+'%';
+  b.append(fill);
+  wrap.append(b,el('span','mono muted',pct+'%'));
+  return wrap;
+}
+function tr(cells){
+  const row=document.createElement('tr');
+  for(const c of cells){
+    const td=document.createElement('td');
+    if(c instanceof Node)td.append(c);else td.textContent=c??'—';
+    row.append(td);
+  }
+  return row;
+}
+
+document.querySelectorAll('.tab').forEach(btn=>{
+  btn.onclick=()=>{
+    activeTab=btn.dataset.tab;
+    document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b===btn));
+    document.querySelectorAll('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==activeTab);
+  };
+});
+
+$('authForm').onsubmit=e=>{e.preventDefault();refresh()};
+$('refreshBtn').onclick=()=>refresh();
+$('toggleAdm').onclick=()=>{
+  const act=paused?'resume':'pause';
+  if(confirm('Confirm '+act+' for coordinator admissions?'))refresh(act);
+};
+$('jobSearch').oninput=renderJobs;
+$('jobPhaseFilter').onchange=renderJobs;
+$('whSearch').oninput=renderWebhooks;
+$('whSourceFilter').onchange=renderWebhooks;
+
+setInterval(()=>{if($('auto').checked&&!document.hidden&&$('tok').value)refresh()},15000);
+setInterval(()=>{
+  for(const n of document.querySelectorAll('[data-until]')){
+    n.textContent='retry in '+Math.max(0,Math.ceil((Number(n.dataset.until)-Date.now())/1000))+'s';
+  }
+},1000);
+
+async function refresh(action){
+  if(loading)return;
+  loading=true;
+  const headers={Authorization:'Bearer '+$('tok').value};
+  if(action)headers['X-IC-Action']=action;
+  try{
+    const r=await fetch('/admin',{method:'POST',headers,redirect:'error',cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    data=await r.json();
+    paused=!!data.paused;
+    $('app').hidden=false;
+    $('status').textContent='';
+    $('liveDot').className='dot '+(paused?'warn':'ok');
+    $('admBadge').className='pill '+(paused?'warn':'ok');
+    $('admBadge').textContent=paused?'Paused':'Accepting Work';
+    $('toggleAdm').textContent=paused?'Resume admissions':'Pause admissions';
+    $('lastSync').textContent='Updated '+new Date().toLocaleTimeString();
+    renderAll();
+  }catch(e){
+    $('status').textContent='Request failed ('+(e.message||e)+'). Check token and try again.';
+    $('liveDot').className='dot';
+  }finally{loading=false}
+}
+
+function renderAll(){
+  if(!data)return;
+  renderKpis();
+  renderAccounts();
+  renderSpend();
+  renderHosts();
+  renderJobs();
+  renderMarketplace();
+  renderInsights();
+  renderWebhooks();
+}
+
+function renderKpis(){
+  const jobs=data.jobs||[];
+  const active=jobs.filter(j=>j.phase==='running'||j.phase==='boot'||j.phase==='creating').length;
+  const waiting=jobs.filter(j=>j.phase==='waiting').length;
+  const done=jobs.filter(j=>j.phase==='done');
+  const okCount=done.filter(j=>j.result==='success'||j.result==='completed').length;
+  const rate=done.length?Math.round(okCount/done.length*100)+'%':'—';
+  const reused=jobs.filter(j=>j.reused).length;
+  const reusePct=jobs.length?Math.round(reused/jobs.length*100)+'%':'0%';
+  const spend=data.spend?.day===data.day?(data.spend.used||0):0;
+  const limit=data.daily_cents||0;
+  const hosts=Object.entries(data.hosts||{});
+  const liveHosts=hosts.filter(([,m])=>Math.max(0,Math.floor(Date.now()/1000)-m.seen)<=180).length;
+  const cfg=data.webhooks_configured||{providers:[],ci:[]};
+  const whCount=(cfg.providers?.length||0)+(cfg.ci?.length||0);
+
+  const cards=[
+    {l:'Active Runners',v:String(active),s:waiting+' waiting · '+(data.leases||0)+' leases'},
+    {l:'Fleet Hosts',v:liveHosts+'/'+hosts.length,s:reusePct+' runner reuse rate'},
+    {l:'Job Success',v:rate,s:okCount+' / '+done.length+' completed'},
+    {l:'Daily Spend',v:spend+'¢',s:limit?('of '+limit+'¢ cap ('+Math.round(spend/limit*100)+'%)'):'no daily cap set'},
+    {l:'Webhook Events',v:String((data.webhook_events||[]).length),s:whCount+' optional receivers active'}
+  ];
+  $('kpis').replaceChildren(...cards.map(c=>{
+    const k=el('div','kpi');
+    k.append(el('div','label',c.l),el('div','val',c.v),el('div','sub',c.s));
+    return k;
+  }));
+}
+
+function renderAccounts(){
+  const accts=data.accounts||[];
+  const pausedSet=new Set(data.paused_accounts||[]);
+  $('acctSummary').textContent=accts.length+' configured';
+  const makeRows=(includeRaw)=>accts.map(a=>{
+    const w=a.capacity?.windows?.find(x=>x.window==='day');
+    const isPaused=pausedSet.has(a.name);
+    const health=isPaused?pill('paused','warn'):(a.capacity?pill('healthy','ok'):pill('degraded','err'));
+    const usage=w?barEl(w.used,w.included):el('span','muted','—');
+    const rem=w?String(Math.max(0,w.included-w.used)):'—';
+    const next=a.capacity?.nextStartUSD!=null?'$'+a.capacity.nextStartUSD:'—';
+    const btn=el('button','sm '+(isPaused?'primary':''),isPaused?'Resume':'Pause');
+    btn.onclick=()=>{
+      const act=(isPaused?'resume/':'pause/')+a.name;
+      if(confirm('Confirm '+act+'?'))refresh(act);
+    };
+    const cells=[el('span','mono',a.name),health,usage];
+    if(includeRaw)cells.push(rem);
+    cells.push(String(a.reserve??0),next);
+    if(includeRaw){
+      const det=document.createElement('details');
+      det.append(el('summary',null,(a.tier||'Plan unknown')),el('pre','mono',JSON.stringify(a.capacity||a.raw||{},null,2)));
+      cells.push(det);
+    }
+    cells.push(btn);
+    return tr(cells);
+  });
+  $('ovAccounts').replaceChildren(...(accts.length?makeRows(false):[tr([el('span','muted','No provider accounts configured')])]));
+  $('capAccounts').replaceChildren(...(accts.length?makeRows(true):[tr([el('span','muted','No provider accounts configured')])]));
+}
+
+function renderSpend(){
+  const spend=data.spend?.day===data.day?(data.spend.used||0):0;
+  const limit=data.daily_cents||0;
+  $('budgetLabel').textContent=limit?(spend+'¢ / '+limit+'¢ today'):(spend+'¢ today · uncapped');
+  const days=Object.entries(data.spend?.days||{}).sort((a,b)=>Number(b[0])-Number(a[0])).slice(0,10);
+  const maxVal=Math.max(1,limit,...days.map(([,v])=>v));
+  $('spendBars').replaceChildren(...(days.length?days.map(([d,v])=>{
+    const row=el('div','spend-row');
+    row.append(el('span','day',new Date(Number(d)*86400000).toISOString().slice(0,10)),barEl(v,maxVal),el('span','amt',v+'¢'));
+    return row;
+  }):[el('div','empty','No recorded spend history yet.')]));
+
+  const rules=data.start_windows||[];
+  $('windowRules').replaceChildren(...rules.map(w=>{
+    const p=el('div','muted');p.style.fontSize='12px';
+    p.append('Fleet window '+w.seconds+'s: '+w.used+'/'+w.limit+' used · '+w.remaining+' remaining ');
+    if(w.retry_after_seconds!=null){
+      const sp=el('span','mono');
+      sp.dataset.until=String(Date.now()+1000*w.retry_after_seconds);
+      p.append('(',sp,')');
+    }
+    return p;
+  }));
+}
+
+function renderHosts(){
+  const entries=Object.entries(data.hosts||{});
+  $('hostsSummary').textContent=entries.length+' reported';
+  const rows=entries.map(([name,m])=>{
+    const age=Math.max(0,Math.floor(Date.now()/1000)-(m.seen||0));
+    const status=age>180?pill('stale','err'):(m.active>=m.slots?pill('full','warn'):pill('online','ok'));
+    return tr([
+      el('span','mono',name),
+      status,
+      barEl(m.active||0,m.slots||1),
+      (m.cpus||'—')+' vCPU',
+      m.available_mib!=null?Math.round(m.available_mib/1024*10)/10+' GiB':'—',
+      m.disk_mib!=null?Math.round(m.disk_mib/1024)+' GiB':'—',
+      age+'s ago'
+    ]);
+  });
+  $('hostsTable').replaceChildren(...(rows.length?rows:[tr([el('span','muted','No fleet hosts reporting yet.')])]));
+}
+
+function jobRow(j,full){
+  const label=(j.label||'')+(j.route?' · '+j.route:'')+(j.reused?' (reused)':'');
+  const wh=j.webhook_state?statePill(j.webhook_state):el('span','muted','—');
+  if(j.webhook_reason)wh.title=j.webhook_reason;
+  const cells=[];
+  if(full)cells.push(fmtTime(j.queued));
+  cells.push(el('span','mono',j.id),j.repo||'—',label||'—',j.account||'—');
+  if(full)cells.push(el('span','mono muted',j.machine||'—'));
+  cells.push(phasePill(j.phase),wh,fmtDur(j.queued,j.claimed),fmtDur(j.claimed,j.finished),resultPill(j.result));
+  return tr(cells);
+}
+
+function renderJobs(){
+  const jobs=[...(data.jobs||[])].sort((a,b)=>(b.queued||0)-(a.queued||0));
+  $('ovJobsCount').textContent='Showing '+Math.min(12,jobs.length)+' of '+jobs.length;
+  $('ovJobs').replaceChildren(...(jobs.length?jobs.slice(0,12).map(j=>jobRow(j,false)):[tr([el('span','muted','No recent jobs.')])]));
+
+  const q=($('jobSearch').value||'').toLowerCase().trim();
+  const ph=$('jobPhaseFilter').value;
+  const filtered=jobs.filter(j=>{
+    if(ph&&j.phase!==ph)return false;
+    if(!q)return true;
+    return [j.id,j.repo,j.account,j.label,j.route,j.machine,j.result,j.webhook_state].some(v=>String(v||'').toLowerCase().includes(q));
+  });
+  $('jobsCount').textContent=filtered.length+' matching';
+  $('allJobs').replaceChildren(...(filtered.length?filtered.map(j=>jobRow(j,true)):[tr([el('span','muted','No matching jobs.')])]));
+}
+
+function renderWebhooks(){
+  const cfg=data.webhooks_configured||{providers:[],ci:[]};
+  const renderChips=(arr)=>arr&&arr.length?arr.map(x=>pill(x,'info')):[pill('none configured (optional)','muted')];
+  $('cfgProviders').replaceChildren(...renderChips(cfg.providers));
+  $('cfgCi').replaceChildren(...renderChips(cfg.ci));
+
+  const events=data.webhook_events||[];
+  const q=($('whSearch').value||'').toLowerCase().trim();
+  const src=$('whSourceFilter').value;
+  const filtered=events.filter(e=>{
+    if(src&&e.source!==src)return false;
+    if(!q)return true;
+    return [e.service,e.account,e.event,e.state,e.machine,e.machine_name,e.repo,e.job,e.reason].some(v=>String(v||'').toLowerCase().includes(q));
+  });
+  $('whCount').textContent=filtered.length+' of '+events.length+' recent events';
+  const rows=filtered.map(e=>{
+    const target=[e.machine||e.machine_name,e.repo,e.job?'job:'+e.job:''].filter(Boolean).join(' · ')||'—';
+    return tr([
+      fmtDateTime(e.at),
+      pill(e.source||'info',e.source==='provider'?'purple':'info'),
+      el('span','mono',(e.service||'')+(e.account&&e.account!==e.service?'/'+e.account:'')),
+      el('span','mono',e.event||'—'),
+      statePill(e.state),
+      el('span','mono',target),
+      e.reason||'—'
+    ]);
+  });
+  $('whTable').replaceChildren(...(rows.length?rows:[tr([el('span','muted','No webhook events received yet.')])]));
+}
+
+let mpCat='';
+document.querySelectorAll('.cat-btn').forEach(btn=>{
+  btn.onclick=()=>{
+    mpCat=btn.dataset.cat||'';
+    document.querySelectorAll('.cat-btn').forEach(b=>b.classList.toggle('active',b===btn));
+    renderMarketplace();
+  };
+});
+$('mpSearch').oninput=renderMarketplace;
+$('mpFormCancel').onclick=()=>{$('mpFormWrap').hidden=true;$('mpFormMsg').textContent=''};
+
+function openMpForm(svc){
+  $('mpFormWrap').hidden=false;
+  $('mpSvcId').value=svc.id;
+  $('mpFormTitle').textContent='Add Account · '+svc.name;
+  $('mpAcctId').value=svc.id+'-'+((data.marketplace?.accounts||[]).filter(a=>a.service===svc.id).length+1);
+  $('mpAcctLabel').value=svc.name+' Account';
+  $('mpAcctKeyEnv').value=svc.default_key_env||'';
+  $('mpAcctEndpoint').value=svc.default_endpoint||'';
+  $('mpAcctRunner').value='';
+  $('mpAcctPriority').value='100';
+  $('mpAcctReserve').value='0';
+  $('mpAcctDailyLimit').value='';
+  $('mpAcctCost').value='';
+  $('mpAcctTags').value='';
+  $('mpFormMsg').textContent='';
+  $('mpAcctId').focus();
+}
+
+async function apiJson(path,method,body){
+  const r=await fetch(path,{
+    method,
+    headers:{Authorization:'Bearer '+$('tok').value,'Content-Type':'application/json'},
+    body:body!=null?JSON.stringify(body):undefined,
+    redirect:'error',
+    cache:'no-store'
+  });
+  const text=await r.text();
+  let parsed=null;
+  try{parsed=JSON.parse(text)}catch{}
+  if(!r.ok)throw new Error((parsed&&parsed.error)||text||('HTTP '+r.status));
+  return parsed;
+}
+
+$('mpAccountForm').onsubmit=async e=>{
+  e.preventDefault();
+  $('mpFormMsg').textContent='Saving...';
+  const tags=($('mpAcctTags').value||'').split(',').map(s=>s.trim()).filter(Boolean);
+  const payload={
+    id:$('mpAcctId').value.trim(),
+    service:$('mpSvcId').value.trim(),
+    label:$('mpAcctLabel').value.trim(),
+    enabled:true,
+    key_env:$('mpAcctKeyEnv').value.trim()||null,
+    endpoint:$('mpAcctEndpoint').value.trim()||null,
+    runner:$('mpAcctRunner').value.trim()||null,
+    priority:Number($('mpAcctPriority').value)||100,
+    reserve:Number($('mpAcctReserve').value)||0,
+    daily_limit:$('mpAcctDailyLimit').value!==''?Number($('mpAcctDailyLimit').value):null,
+    cost_cents:$('mpAcctCost').value!==''?Number($('mpAcctCost').value):null,
+    tags
+  };
+  try{
+    await apiJson('/api/marketplace/accounts','POST',payload);
+    $('mpFormMsg').textContent='Saved and merged into live routing.';
+    $('mpFormWrap').hidden=true;
+    refresh();
+  }catch(err){
+    $('mpFormMsg').textContent='Error: '+err.message;
+  }
+};
+
+function renderMarketplace(){
+  const mp=data.marketplace||{catalog:[],accounts:[]};
+  const catalog=mp.catalog||[];
+  const accounts=mp.accounts||[];
+  const q=($('mpSearch').value||'').toLowerCase().trim();
+  const filtered=catalog.filter(s=>{
+    if(mpCat&&s.category!==mpCat)return false;
+    if(!q)return true;
+    return [s.id,s.name,s.summary,s.category,...(s.capabilities||[])].some(v=>String(v||'').toLowerCase().includes(q));
+  });
+  $('mpSummary').textContent=accounts.length+' connected account'+(accounts.length===1?'':'s')+' across '+catalog.length+' catalog services';
+  $('mpCatalog').replaceChildren(...filtered.map(svc=>{
+    const linked=accounts.filter(a=>a.service===svc.id);
+    const card=el('div','mp-card');
+    const head=el('div','mp-card-head');
+    const titleWrap=el('div');
+    titleWrap.append(el('h3',null,svc.name),el('div','muted',svc.category.replace('_',' ')+(svc.supports_direct_pool?' · direct pool':'')));
+    const badge=pill(linked.length?linked.length+' connected':'available',linked.length?'ok':'muted');
+    head.append(titleWrap,badge);
+    const caps=el('div','chips');
+    for(const c of (svc.capabilities||[]).slice(0,5))caps.append(pill(c,'info'));
+    const foot=el('div');
+    foot.style.display='flex';foot.style.justifyContent='space-between';foot.style.alignItems='center';foot.style.marginTop='auto';
+    const addBtn=el('button','sm primary','+ Add Account');
+    addBtn.type='button';
+    addBtn.onclick=()=>openMpForm(svc);
+    foot.append(el('span','muted',svc.multi_account?'Multi-account':'Single account'),addBtn);
+    card.append(head,el('p',null,svc.summary),caps,foot);
+    return card;
+  }));
+
+  $('mpAcctCount').textContent=accounts.length+' configured';
+  const rows=accounts.map(a=>{
+    const actions=el('div','chips');
+    const tog=el('button','sm',a.enabled?'Disable':'Enable');
+    tog.type='button';
+    tog.onclick=async()=>{
+      try{await apiJson('/api/marketplace/accounts/'+encodeURIComponent(a.id)+'/toggle','POST',{enabled:!a.enabled});refresh()}catch(err){alert(err.message)}
+    };
+    const del=el('button','sm danger','Remove');
+    del.type='button';
+    del.onclick=async()=>{
+      if(!confirm('Remove account '+a.id+' from marketplace?'))return;
+      try{await apiJson('/api/marketplace/accounts/'+encodeURIComponent(a.id),'DELETE');refresh()}catch(err){alert(err.message)}
+    };
+    actions.append(tog,del);
+    return tr([
+      el('span','mono',a.id),
+      pill(a.service,'info'),
+      a.label,
+      el('span','mono muted',[a.key_env,a.endpoint,a.runner].filter(Boolean).join(' · ')||'—'),
+      String(a.priority??100),
+      (a.reserve??0)+' / '+(a.daily_limit!=null?a.daily_limit:'∞'),
+      pill(a.enabled?'enabled':'disabled',a.enabled?'ok':'muted'),
+      actions
+    ]);
+  });
+  $('mpAccountsTable').replaceChildren(...(rows.length?rows:[tr([el('span','muted','No marketplace accounts added yet. Pick a service above to add one or more accounts.')])]));
+}
+
+$('routingPolicyForm').onsubmit=async e=>{
+  e.preventDefault();
+  $('rpMsg').textContent='Applying...';
+  const payload={
+    strategy:$('rpStrategy').value||null,
+    shadow_strategy:$('rpShadow').value||null,
+    pooling_approved:$('rpPooling').value===''?null:$('rpPooling').value==='true',
+    fallback_order:[]
+  };
+  try{
+    await apiJson('/api/config/routing','POST',payload);
+    $('rpMsg').textContent='Routing policy updated.';
+    refresh();
+  }catch(err){
+    $('rpMsg').textContent='Error: '+err.message;
+  }
+};
+
+function renderInsights(){
+  const f=data.features||{router:true,dashboard:true,config_api:true,mcp:true,telemetry:true};
+  $('featurePills').replaceChildren(
+    pill('Router: ON (required)','ok'),
+    pill('Telemetry: '+(f.telemetry?'ON':'OFF'),f.telemetry?'ok':'muted'),
+    pill('Dashboard: '+(f.dashboard?'ON':'OFF'),f.dashboard?'ok':'muted'),
+    pill('Config API: '+(f.config_api?'ON':'OFF'),f.config_api?'ok':'muted'),
+    pill('MCP: '+(f.mcp?'ON':'OFF'),f.mcp?'ok':'muted')
+  );
+  $('featSummary').textContent='All optional modules default to enabled';
+  const mcpUrl=location.origin+'/mcp';
+  $('mcpSnippet').textContent='// Remote MCP (Cloudflare Worker Streamable HTTP)\nPOST '+mcpUrl+'\nAuthorization: Bearer <VIEWER_TOKEN or ADMIN_TOKEN>\n\n// Local MCP (CLI stdio)\nic mcp --file runner.local.json';
+
+  const mp=data.marketplace||{};
+  const ro=mp.routing_override||{};
+  $('policyEffective').textContent='Effective: '+(mp.effective_strategy||'cheapest')+(ro.shadow_strategy?' (shadow: '+ro.shadow_strategy+')':'');
+  if(!$('rpStrategy').matches(':focus'))$('rpStrategy').value=ro.strategy||'';
+  if(!$('rpShadow').matches(':focus'))$('rpShadow').value=ro.shadow_strategy||'';
+  if(!$('rpPooling').matches(':focus'))$('rpPooling').value=ro.pooling_approved==null?'':String(ro.pooling_approved);
+
+  const tel=data.telemetry||{};
+  const ins=tel.insights||{};
+  const bns=ins.bottlenecks||[];
+  $('bnCount').textContent=bns.length+' detected · '+(ins.total_events||0)+' events · p95 '+(ins.p95_latency_ms||0)+'ms';
+  $('bnList').replaceChildren(...(bns.length?bns.map(b=>{
+    const item=el('div','bn-item');
+    const sev=b.severity==='high'?'err':b.severity==='medium'?'warn':'info';
+    item.append(pill(b.severity,sev),' ',el('strong',null,b.title),el('p',null,b.detail+' → '+b.recommendation));
+    return item;
+  }):[el('div','empty','No bottlenecks detected yet. Route traffic through the coordinator to collect telemetry.')]));
+
+  const replay=tel.replay||{strategies:[]};
+  $('replaySummary').textContent=replay.summary||'No replay data yet';
+  const stratRows=(replay.strategies||[]).map(s=>tr([
+    el('span','mono',s.strategy+(s.recommended?' ★':'')),
+    String(s.placed),
+    String(s.reused),
+    String(s.fallbacks),
+    s.estimated_cost_cents+'¢',
+    s.avoided_cost_cents+'¢',
+    pill((s.savings_vs_baseline_pct>=0?'+':'')+s.savings_vs_baseline_pct+'%',s.savings_vs_baseline_pct>0?'ok':'muted'),
+    s.max_utilization_pct+'%',
+    s.rationale
+  ]));
+  $('replayTable').replaceChildren(...(stratRows.length?stratRows:[tr([el('span','muted','No strategies to replay yet.')])]));
+
+  const evs=tel.recent_events||[];
+  $('rtEventsCount').textContent=evs.length+' recent';
+  const evRows=evs.map(e=>tr([
+    fmtDateTime(e.ts),
+    pill(e.kind,'info'),
+    el('span','mono',e.strategy||'—'),
+    el('span','mono',e.chosen_account||'—'),
+    el('span','mono muted',e.shadow_account||'—'),
+    pill(e.outcome,e.outcome==='placed'||e.outcome==='reused'?'ok':e.outcome==='exhausted'||e.outcome==='fallback'?'err':'warn'),
+    (e.latency_ms||0)+'ms',
+    e.reason||'—'
+  ]));
+  $('rtEventsTable').replaceChildren(...(evRows.length?evRows:[tr([el('span','muted','No routing telemetry events recorded yet.')])]));
+}
+</script>
+</body>
+</html>

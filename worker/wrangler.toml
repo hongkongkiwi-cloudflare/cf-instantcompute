@@ -15,3 +15,7 @@ new_sqlite_classes = ["Scheduler"]
 
 [vars]
 POOL = '{"accounts":[{"name":"primary","key_env":"IB_PRIMARY","runner":"instabox-medium","reserve":10}]}'
+DASHBOARD_ENABLED = "true"
+CONFIG_API_ENABLED = "true"
+MCP_ENABLED = "true"
+TELEMETRY_ENABLED = "true"

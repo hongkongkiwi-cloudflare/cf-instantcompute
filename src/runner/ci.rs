@@ -12,6 +12,10 @@ pub enum ClientKind {
     Forgejo,
     Gitea,
     Woodpecker,
+    Circleci,
+    Drone,
+    Bitbucket,
+    Teamcity,
 }
 impl ClientKind {
     fn command(self) -> &'static str {
@@ -24,6 +28,10 @@ impl ClientKind {
             Self::Azure => "/opt/azp/bin/Agent.Listener --version",
             Self::Buildkite => "buildkite-agent --version",
             Self::Jenkins => "java -jar /opt/jenkins/agent.jar -version",
+            Self::Circleci => "circleci-agent --version",
+            Self::Drone => "drone-runner-exec --version",
+            Self::Bitbucket => "java -jar /opt/atlassian/runner.jar --version",
+            Self::Teamcity => "test -x /opt/buildagent/bin/agent.sh",
         }
     }
 }
@@ -86,6 +94,28 @@ pub enum Task {
         #[arg(long)]
         pool: String,
     },
+    /// Run one CircleCI self-hosted runner job using IC_CIRCLECI_TOKEN
+    Circleci {
+        #[arg(long)]
+        resource_class: String,
+    },
+    /// Run one Drone CI runner job using IC_DRONE_RPC_SECRET
+    Drone {
+        #[arg(long)]
+        server: String,
+    },
+    /// Run one Bitbucket Pipelines self-hosted runner job using IC_BITBUCKET_TOKEN
+    Bitbucket {
+        #[arg(long)]
+        account_uuid: String,
+        #[arg(long)]
+        runner_uuid: String,
+    },
+    /// Run one TeamCity build agent job using IC_TEAMCITY_TOKEN
+    Teamcity {
+        #[arg(long)]
+        url: String,
+    },
 }
 impl Task {
     fn probe(&self) -> &'static str {
@@ -104,6 +134,10 @@ impl Task {
             Self::Azure { .. } => {
                 "test -x /opt/azp/config.sh && test -x /opt/azp/run.sh && command -v jq"
             }
+            Self::Circleci { .. } => "command -v circleci-launch-agent && command -v git",
+            Self::Drone { .. } => "command -v drone-runner-exec && command -v git",
+            Self::Bitbucket { .. } => "command -v java && test -r /opt/atlassian/runner.jar",
+            Self::Teamcity { .. } => "test -x /opt/buildagent/bin/agent.sh",
         }
     }
     fn credential(&self) -> Result<String> {
@@ -169,6 +203,42 @@ impl Task {
                     "invalid organization or pool"
                 );
                 "IC_AZURE_PAT"
+            }
+            Self::Circleci { resource_class } => {
+                let (ns, cls) = resource_class
+                    .split_once('/')
+                    .context("expected namespace/class for CircleCI resource_class")?;
+                ensure!(
+                    safe_id(ns) && safe_id(cls),
+                    "invalid CircleCI resource_class"
+                );
+                "IC_CIRCLECI_TOKEN"
+            }
+            Self::Drone { server } => {
+                let u = reqwest::Url::parse(server)?;
+                ensure!(
+                    u.scheme() == "https" && u.host().is_some(),
+                    "expected HTTPS server URL"
+                );
+                "IC_DRONE_RPC_SECRET"
+            }
+            Self::Bitbucket {
+                account_uuid,
+                runner_uuid,
+            } => {
+                ensure!(
+                    safe_id(account_uuid) && safe_id(runner_uuid),
+                    "invalid Bitbucket account_uuid or runner_uuid"
+                );
+                "IC_BITBUCKET_TOKEN"
+            }
+            Self::Teamcity { url } => {
+                let u = reqwest::Url::parse(url)?;
+                ensure!(
+                    u.scheme() == "https" && u.host().is_some(),
+                    "expected HTTPS server URL"
+                );
+                "IC_TEAMCITY_TOKEN"
             }
         };
         let value = env::var(key).with_context(|| format!("set {key}"))?;
@@ -341,6 +411,41 @@ jq -ce --arg n "$3" 'select(.agentName==$n) | [.poolId,.agentId]' .agent"#,
                 );
                 Ok(exit(result?))
             }
+            Task::Circleci { resource_class } => self.pipe_token(
+                token,
+                r#"cd /tmp
+CIRCLECI_API_AUTH_TOKEN=$(cat); export CIRCLECI_API_AUTH_TOKEN
+exec circleci-launch-agent --resource-class "$1" --name "$2" --max-run-time 60m"#,
+                &[resource_class, &self.name],
+            ),
+            Task::Drone { server } => {
+                let u = reqwest::Url::parse(server)?;
+                let host = u.host_str().context("missing Drone host")?;
+                self.pipe_token(
+                    token,
+                    r#"cd /tmp
+DRONE_RPC_SECRET=$(cat); export DRONE_RPC_SECRET DRONE_RPC_PROTO=https DRONE_RPC_HOST="$1" DRONE_RUNNER_CAPACITY=1 DRONE_RUNNER_NAME="$2"
+exec drone-runner-exec daemon"#,
+                    &[host, &self.name],
+                )
+            }
+            Task::Bitbucket {
+                account_uuid,
+                runner_uuid,
+            } => self.pipe_token(
+                token,
+                r#"cd /tmp
+OAUTH_CLIENT_SECRET=$(cat); export OAUTH_CLIENT_SECRET
+exec java -jar /opt/atlassian/runner.jar --accountUuid "$1" --runnerUuid "$2" --workingDirectory /tmp/bb"#,
+                &[account_uuid, runner_uuid],
+            ),
+            Task::Teamcity { url } => self.pipe_token(
+                token,
+                r#"cd /opt/buildagent
+TEAMCITY_AGENT_TOKEN=$(cat); export TEAMCITY_AGENT_TOKEN SERVER_URL="$1" AGENT_NAME="$2"
+exec /opt/buildagent/bin/agent.sh run"#,
+                &[url, &self.name],
+            ),
         }
     }
 }

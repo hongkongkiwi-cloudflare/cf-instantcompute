@@ -1,0 +1,27 @@
+services:
+  instantcompute:
+    build:
+      context: ..
+      dockerfile: packaging/Dockerfile
+    restart: unless-stopped
+    environment:
+      IC_CONFIG: /etc/instantcompute/runner.local.json
+      IC_HOST_METRICS: "1"
+    volumes:
+      - ./runner.local.json:/etc/instantcompute/runner.local.json:ro
+      - ic-state:/var/lib/instantcompute
+      - ic-cache:/var/cache/instantcompute
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: ["runner", "--config", "/etc/instantcompute/runner.local.json"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+volumes:
+  ic-state:
+  ic-cache:

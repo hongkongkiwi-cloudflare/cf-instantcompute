@@ -1,0 +1,41 @@
+#cloud-config
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+  - docker.io
+  - git
+
+users:
+  - default
+  - name: instantcompute
+    system: true
+    groups: docker
+    shell: /usr/sbin/nologin
+
+write_files:
+  - path: /etc/systemd/system/instantcompute.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=InstantCompute Runner Agent
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=instantcompute
+      WorkingDirectory=/var/lib/instantcompute
+      ExecStart=/usr/local/bin/ic runner --config /etc/instantcompute/runner.local.json
+      Restart=on-failure
+      RestartSec=10
+      NoNewPrivileges=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - mkdir -p /etc/instantcompute /var/lib/instantcompute
+  - chown -R instantcompute:instantcompute /etc/instantcompute /var/lib/instantcompute
+  - systemctl daemon-reload

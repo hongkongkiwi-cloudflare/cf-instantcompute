@@ -1,6 +1,7 @@
 mod control;
 mod fleet;
 mod github;
+mod mcp;
 mod runner;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -186,12 +187,105 @@ enum Cmd {
     },
     #[command(subcommand)]
     Provider(ProviderCmd),
-    /// Forecast a cold burst offline using configured prices and limits
+    /// Forecast a cold burst offline or compare scheduling strategies
     Simulate {
         label: String,
         jobs: u32,
         #[arg(long, default_value = "runner.local.json")]
         file: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// Compare dedicated, sequential, concurrent, and adaptive strategies
+        #[arg(long)]
+        compare_strategies: bool,
+    },
+    /// Generic external provider plugin management
+    #[command(subcommand)]
+    Plugin(runner::plugin::PluginCommand),
+    /// Manage QEMU VMs and LXC containers on Proxmox VE
+    #[command(subcommand)]
+    Proxmox(runner::proxmox::ProxmoxCommand),
+    /// Manage bring-your-own-server SSH hosts
+    #[command(subcommand)]
+    Ssh(runner::ssh_host::SshCommand),
+    /// Manage shared build caches (sccache, BuildKit, Cargo, npm, Go, pip)
+    #[command(subcommand)]
+    Cache(runner::cache::CacheCommand),
+    /// Manage disposable developer workspaces and devcontainer specs
+    #[command(subcommand)]
+    Workspace(runner::workspace::WorkspaceCommand),
+    /// Run isolated AI coding agents in disposable sandboxes
+    #[command(subcommand)]
+    Agent(runner::workspace::AgentCommand),
+    /// Run local stdio MCP server for coding agents (insights, replay, marketplace)
+    Mcp {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+    },
+    /// Replay real historical routing traces against candidate strategies
+    Replay {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+    },
+    /// Show cost analytics, savings, anomalies, and optimization recommendations
+    Cost {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        days: u64,
+        #[arg(long)]
+        recommendations: bool,
+    },
+    /// Project quota utilization and estimated days to exhaustion
+    QuotaForecast {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 7)]
+        horizon_days: u64,
+    },
+    /// Explain host selection, trust-tier matching, and budget eligibility for a job
+    Explain {
+        label: String,
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value_t = 2)]
+        cpus: usize,
+        #[arg(long, default_value_t = 4096)]
+        memory_mib: usize,
+        /// Evaluate under external/untrusted pull-request isolation policy
+        #[arg(long)]
+        external: bool,
+    },
+    /// Benchmark local container runtime cold-start latency
+    Benchmark {
+        #[arg(long, default_value = "docker")]
+        engine: String,
+        #[arg(long, default_value = "alpine:latest")]
+        image: String,
+        #[arg(long, default_value_t = 3)]
+        iterations: u32,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Verify or inspect hash-chained immutable audit logs
+    #[command(subcommand)]
+    Audit(runner::notify::AuditCommand),
+    /// Test Slack, Discord, Telegram, or webhook notifications
+    #[command(subcommand)]
+    Notify(runner::notify::NotifyCommand),
+    /// Show live host resource utilization and active runner slots
+    Top {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+    },
+    /// Back up runner state, budgets, and spend journals to a snapshot file
+    Backup {
+        #[arg(long, default_value = "runner.local.json")]
+        file: PathBuf,
+        #[arg(long, default_value = "ic-backup.json")]
+        output: PathBuf,
     },
     /// Run a pipeline step or one native CI agent in a disposable local guest
     Ci {
@@ -719,8 +813,106 @@ fn main() -> Result<std::process::ExitCode> {
             };
             0
         }
-        Cmd::Simulate { file, label, jobs } => {
-            runner::simulate(file, label, *jobs)?;
+        Cmd::Simulate {
+            file,
+            label,
+            jobs,
+            days,
+            compare_strategies,
+        } => {
+            if *compare_strategies {
+                let out = runner::analytics::compare_strategies(file, label, *jobs, *days)?;
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                runner::simulate(file, label, *jobs)?;
+            }
+            0
+        }
+        Cmd::Plugin(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Proxmox(cmd) => {
+            cmd.execute(&c)?;
+            0
+        }
+        Cmd::Ssh(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Cache(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Workspace(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Agent(cmd) => {
+            cmd.execute(&c)?;
+            0
+        }
+        Cmd::Mcp { file } => {
+            mcp::serve_stdio(file)?;
+            0
+        }
+        Cmd::Replay { file, days } => {
+            let out = runner::analytics::replay_history(file, *days)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::Cost {
+            file,
+            days,
+            recommendations,
+        } => {
+            let out = runner::analytics::cost_report(file, *days, *recommendations)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::QuotaForecast { file, horizon_days } => {
+            let out = runner::analytics::quota_forecast(file, *horizon_days)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::Explain {
+            label,
+            file,
+            cpus,
+            memory_mib,
+            external,
+        } => {
+            let out =
+                runner::analytics::explain_placement(file, label, *cpus, *memory_mib, *external)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::Benchmark {
+            engine,
+            image,
+            iterations,
+            dry_run,
+        } => {
+            let out = runner::analytics::benchmark_runtime(engine, image, *iterations, *dry_run)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::Audit(cmd) => {
+            cmd.execute()?;
+            0
+        }
+        Cmd::Notify(cmd) => {
+            cmd.execute(&c)?;
+            0
+        }
+        Cmd::Top { file } => {
+            let out = runner::notify::system_top(file)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            0
+        }
+        Cmd::Backup { file, output } => {
+            let out = runner::notify::backup_state(file, output)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
             0
         }
         Cmd::Ci { file, label, task } => runner::ci::run(file, label.as_deref(), task, &c)?,

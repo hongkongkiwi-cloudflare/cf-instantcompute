@@ -287,7 +287,10 @@ kill -0 "$pid""#;
             .ok_or_else(|| Error::RustError("GitHub rejected registration".into()))?;
         Ok(jit.to_owned())
     }
-    pub(super) async fn report(&self, pool: &Pool) -> Result<Response> {
+    pub(super) async fn report(&self, base_pool: &Pool) -> Result<Response> {
+        let mp = self.load_marketplace().await?;
+        let pool = mp.effective_pool(base_pool);
+        let features = crate::Features::from_env(&self.env);
         let mut accounts = vec![];
         for a in &pool.accounts {
             let raw = api(&self.env, a, "usage", Method::Get, None, None)
@@ -342,9 +345,42 @@ kill -0 "$pid""#;
             .unwrap_or_default();
         let webhooks_configured = webhooks::configured_summary(&self.env);
         let rows:Vec<_>=jobs.iter().map(|(id,j)|json!({"id":id,"repo":j["repo"],"phase":j["phase"],"account":j["account"],"queued":j["queued"],"label":j["label"],"route":j["route"],"reused":j["reused"],"claimed":j["claimed"],"finished":j["finished"],"retried":j["retried"],"result":j["conclusion"],"machine":j["machine"],"webhook_state":j["webhook_state"],"webhook_reason":j["webhook_reason"]})).collect();
-        let mut r = Response::from_json(
-            &json!({"hosts":hosts,"paused_accounts":paused_accounts,"start_windows":windows,"paused":paused,"daily_cents":limit,"day":now()/86400,"spend":spend,"accounts":accounts,"jobs":rows,"leases":self.leases().await?.len(),"webhook_events":webhook_events,"webhooks_configured":webhooks_configured}),
-        )?;
+        let events = if features.telemetry {
+            self.load_routing_events().await?
+        } else {
+            vec![]
+        };
+        let insights = ic_core::telemetry::analyze_events(&events);
+        let profiles = self.build_replay_profiles(&pool, &mp);
+        let replay = ic_core::telemetry::replay_strategies(&events, &profiles);
+        let recent_events: Vec<_> = events.iter().rev().take(60).cloned().collect();
+        let mut r = Response::from_json(&json!({
+            "features": features,
+            "hosts": hosts,
+            "paused_accounts": paused_accounts,
+            "start_windows": windows,
+            "paused": paused,
+            "daily_cents": limit,
+            "day": now()/86400,
+            "spend": spend,
+            "accounts": accounts,
+            "jobs": rows,
+            "leases": self.leases().await?.len(),
+            "webhook_events": webhook_events,
+            "webhooks_configured": webhooks_configured,
+            "marketplace": {
+                "catalog": ic_core::marketplace::builtin_catalog(),
+                "accounts": mp.accounts,
+                "routing_override": mp.routing_override,
+                "effective_strategy": pool.strategy,
+                "pooling_approved": pool.pooling_approved
+            },
+            "telemetry": {
+                "insights": insights,
+                "recent_events": recent_events
+            },
+            "replay": replay
+        }))?;
         r.headers_mut().set("Cache-Control", "no-store")?;
         Ok(r)
     }
@@ -449,6 +485,8 @@ kill -0 "$pid""#;
             if !self.charge(j, false).await? {
                 return Response::from_json(&Value::Null);
             }
+            let reused_flag = j["reused"].as_bool().unwrap_or(false);
+            let label_str = j["label"].as_str().map(String::from);
             let reply = json!({"id":id});
             j["route"] = msg["label"].clone();
             j["claimed"] = json!(now());
@@ -457,6 +495,26 @@ kill -0 "$pid""#;
             j["fleet"] = json!(agent);
             j["expires"] = json!(now() + 3600);
             store.put("jobs", jobs).await?;
+            let _ = self
+                .record_routing_event(ic_core::telemetry::RoutingEvent {
+                    ts: now(),
+                    kind: "claim".into(),
+                    label: label_str,
+                    requested_account: None,
+                    chosen_account: Some(account.into()),
+                    shadow_account: None,
+                    strategy: "fleet".into(),
+                    outcome: if reused_flag {
+                        "reused".into()
+                    } else {
+                        "placed".into()
+                    },
+                    reused: reused_flag,
+                    cost_cents: 0,
+                    latency_ms: 0,
+                    reason: None,
+                })
+                .await;
             return Response::from_json(&reply);
         }
         let id = msg["id"].as_str().unwrap_or("");

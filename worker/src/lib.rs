@@ -6,10 +6,15 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use worker::*;
 mod auth;
+mod features;
 mod github;
+mod mcp;
 mod policy;
 mod runners;
 mod webhooks;
+use features::Features;
+use ic_core::marketplace::{MarketplaceState, RoutingOverride, ServiceAccount};
+use ic_core::telemetry::{ReplayAccountProfile, RoutingEvent, replay_strategies};
 
 fn now() -> u64 {
     Date::now().as_millis() / 1000
@@ -19,20 +24,76 @@ fn config(env: &Env) -> Result<Pool> {
     pool.validate().map_err(|s| Error::RustError(s.into()))?;
     Ok(pool)
 }
+fn check_bearer(env: &Env, secret_name: &str, header: &str) -> bool {
+    env.secret(secret_name)
+        .is_ok_and(|s| s.to_string().len() >= 32 && header == format!("Bearer {s}"))
+}
+
 #[event(fetch)]
 pub async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
+    let features = Features::from_env(&env);
     if req.path() == "/health" {
         return Response::ok("ok");
     }
     if req.path() == "/dashboard" && req.method() == Method::Get {
+        if !features.dashboard {
+            return Response::error("dashboard disabled", 404);
+        }
         let r = Response::from_html(include_str!("dashboard.html"))?;
         r.headers().set("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")?;
         return Ok(r);
     }
+    let path = req.path();
+    if path.starts_with("/api/marketplace/") || path == "/api/config/routing" {
+        if !features.config_api {
+            return Response::error("config api disabled", 404);
+        }
+        let header = req.headers().get("Authorization")?.unwrap_or_default();
+        if !check_bearer(&env, "ADMIN_TOKEN", &header) {
+            return Response::error("unauthorized", 401);
+        }
+        return env
+            .durable_object("SCHEDULER")?
+            .id_from_name("pool")?
+            .get_stub()?
+            .fetch_with_request(req)
+            .await;
+    }
     if req.method() != Method::Post {
         return Response::error("POST required", 405);
     }
-    match req.path().as_str() {
+    match path.as_str() {
+        "/mcp" => {
+            if !features.mcp {
+                return Response::error("mcp disabled", 404);
+            }
+            let header = req.headers().get("Authorization")?.unwrap_or_default();
+            let is_admin = check_bearer(&env, "ADMIN_TOKEN", &header);
+            let is_viewer = !is_admin && check_bearer(&env, "VIEWER_TOKEN", &header);
+            if !is_admin && !is_viewer {
+                return Response::error("unauthorized", 401);
+            }
+            let body = req.text().await?;
+            let mut init = RequestInit::new();
+            let headers = Headers::new();
+            headers.set("Content-Type", "application/json")?;
+            headers.set("X-IC-Role", if is_admin { "admin" } else { "viewer" })?;
+            init.with_method(Method::Post)
+                .with_headers(headers)
+                .with_body(Some(body.into()));
+            req = Request::new_with_init("https://internal/mcp", &init)?;
+        }
+        "/api/telemetry/replay" => {
+            if !features.telemetry {
+                return Response::error("telemetry disabled", 404);
+            }
+            let header = req.headers().get("Authorization")?.unwrap_or_default();
+            if !check_bearer(&env, "ADMIN_TOKEN", &header)
+                && !check_bearer(&env, "VIEWER_TOKEN", &header)
+            {
+                return Response::error("unauthorized", 401);
+            }
+        }
         "/github" => {
             let sig = req
                 .headers()
@@ -175,9 +236,97 @@ impl Scheduler {
         leases.retain(|l| l.expires > now());
         Ok(leases)
     }
-    async fn choose(&self, pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
+    pub(crate) fn build_replay_profiles(
+        &self,
+        pool: &Pool,
+        mp: &MarketplaceState,
+    ) -> Vec<ReplayAccountProfile> {
+        let mut profiles = Vec::new();
+        for (idx, a) in pool.accounts.iter().enumerate() {
+            let meta = mp.accounts.iter().find(|m| m.id == a.name);
+            profiles.push(ReplayAccountProfile {
+                name: a.name.clone(),
+                daily_limit: meta.and_then(|m| m.daily_limit).unwrap_or(100),
+                reserve: a.reserve,
+                cost_cents: meta.and_then(|m| m.cost_cents).unwrap_or(5),
+                priority: meta.map(|m| m.priority).unwrap_or((idx as u32 + 1) * 10),
+                supports_reuse: meta
+                    .is_some_and(|m| m.tags.iter().any(|t| t == "reuse" || t == "shared")),
+            });
+        }
+        for m in &mp.accounts {
+            if !m.enabled || profiles.iter().any(|p| p.name == m.id) {
+                continue;
+            }
+            if matches!(
+                m.service.as_str(),
+                "instabox" | "boat" | "e2b" | "daytona" | "proxmox" | "ssh" | "local"
+            ) {
+                profiles.push(ReplayAccountProfile {
+                    name: m.id.clone(),
+                    daily_limit: m.daily_limit.unwrap_or(100),
+                    reserve: m.reserve,
+                    cost_cents: m.cost_cents.unwrap_or(
+                        if matches!(m.service.as_str(), "proxmox" | "ssh" | "local") {
+                            0
+                        } else {
+                            5
+                        },
+                    ),
+                    priority: m.priority,
+                    supports_reuse: matches!(
+                        m.service.as_str(),
+                        "local" | "ssh" | "proxmox" | "boat"
+                    ) || m.tags.iter().any(|t| t == "reuse" || t == "shared"),
+                });
+            }
+        }
+        profiles
+    }
+
+    async fn choose(&self, base_pool: &Pool, f: &Filter, dry: bool) -> Result<Option<Choice>> {
+        let start_ms = Date::now().as_millis();
+        let mp = self.load_marketplace().await?;
+        let pool = mp.effective_pool(base_pool);
+        let strategy_name = serde_json::to_value(pool.strategy)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_else(|| "balanced".into());
+
         if self.paused().await? {
+            let _ = self
+                .record_routing_event(RoutingEvent {
+                    ts: now(),
+                    kind: if dry {
+                        "preview".into()
+                    } else {
+                        "reserve".into()
+                    },
+                    label: None,
+                    requested_account: f.account.clone(),
+                    chosen_account: None,
+                    shadow_account: None,
+                    strategy: strategy_name,
+                    outcome: "paused".into(),
+                    reused: false,
+                    cost_cents: 0,
+                    latency_ms: Date::now().as_millis().saturating_sub(start_ms),
+                    reason: Some("coordinator paused".into()),
+                })
+                .await;
             return Ok(None);
+        }
+        let paused_accounts: std::collections::BTreeSet<String> = self
+            .state
+            .storage()
+            .get("paused_accounts")
+            .await?
+            .unwrap_or_default();
+        let mut effective_filter = f.clone();
+        for p in &paused_accounts {
+            if !effective_filter.exclude.contains(p) {
+                effective_filter.exclude.push(p.clone());
+            }
         }
         let usage = futures::future::join_all(pool.accounts.iter().map(|a| async move {
             let v = api(&self.env, a, "usage", Method::Get, None, None)
@@ -187,7 +336,16 @@ impl Scheduler {
         }))
         .await;
         let mut leases = self.leases().await?;
-        let result = pool.select(f, &usage, &leases);
+        let result = pool.select(&effective_filter, &usage, &leases);
+        let shadow_account = if let Some(shadow_strat) = mp.routing_override.shadow_strategy {
+            let mut shadow_pool = pool.clone();
+            shadow_pool.strategy = shadow_strat;
+            shadow_pool
+                .select(&effective_filter, &usage, &leases)
+                .map(|c| c.account)
+        } else {
+            None
+        };
         if let Some(choice) = &result
             && !dry
         {
@@ -201,6 +359,39 @@ impl Scheduler {
                 store.set_alarm(Duration::from_secs(61)).await?;
             }
         }
+        let cost_cents = result
+            .as_ref()
+            .and_then(|c| mp.accounts.iter().find(|m| m.id == c.account))
+            .and_then(|m| m.cost_cents)
+            .unwrap_or(0);
+        let _ = self
+            .record_routing_event(RoutingEvent {
+                ts: now(),
+                kind: if dry {
+                    "preview".into()
+                } else {
+                    "reserve".into()
+                },
+                label: None,
+                requested_account: f.account.clone(),
+                chosen_account: result.as_ref().map(|c| c.account.clone()),
+                shadow_account,
+                strategy: strategy_name,
+                outcome: if result.is_some() {
+                    "placed".into()
+                } else {
+                    "exhausted".into()
+                },
+                reused: false,
+                cost_cents: if dry { 0 } else { cost_cents },
+                latency_ms: Date::now().as_millis().saturating_sub(start_ms),
+                reason: if result.is_none() {
+                    Some("no eligible account capacity".into())
+                } else {
+                    None
+                },
+            })
+            .await;
         Ok(result)
     }
 }
@@ -221,8 +412,83 @@ impl DurableObject for Scheduler {
         if req.path() == "/webhook" {
             return self.webhook(req.json().await?).await;
         }
+        if req.path() == "/mcp" {
+            let is_admin = req.headers().get("X-IC-Role")?.as_deref() == Some("admin");
+            let body: Value = match req.json().await {
+                Ok(v) => v,
+                Err(_) => return Response::error("invalid json", 400),
+            };
+            return self.handle_mcp(&pool, body, is_admin).await;
+        }
+        if req.path() == "/api/marketplace/accounts" && req.method() == Method::Post {
+            let acct: ServiceAccount = match req.json().await {
+                Ok(a) => a,
+                Err(e) => return Response::error(format!("invalid account payload: {e}"), 400),
+            };
+            let mut mp = self.load_marketplace().await?;
+            if let Err(e) = mp.upsert(acct, now()) {
+                return Response::error(e, 400);
+            }
+            self.save_marketplace(&mp).await?;
+            return Response::from_json(&json!({ "ok": true, "marketplace": mp }));
+        }
+        if let Some(rest) = req.path().strip_prefix("/api/marketplace/accounts/") {
+            if let Some(id) = rest.strip_suffix("/toggle")
+                && req.method() == Method::Post
+            {
+                let body: Value = req.json().await.unwrap_or_else(|_| json!({}));
+                let mut mp = self.load_marketplace().await?;
+                let next = body["enabled"].as_bool().unwrap_or_else(|| {
+                    mp.accounts
+                        .iter()
+                        .find(|a| a.id == id)
+                        .is_none_or(|a| !a.enabled)
+                });
+                if !mp.set_enabled(id, next, now()) {
+                    return Response::error("account not found", 404);
+                }
+                self.save_marketplace(&mp).await?;
+                return Response::from_json(&json!({ "ok": true, "marketplace": mp }));
+            }
+            if req.method() == Method::Delete {
+                let mut mp = self.load_marketplace().await?;
+                if !mp.remove(rest) {
+                    return Response::error("account not found", 404);
+                }
+                self.save_marketplace(&mp).await?;
+                return Response::from_json(&json!({ "ok": true, "marketplace": mp }));
+            }
+        }
+        if req.path() == "/api/config/routing" && req.method() == Method::Post {
+            let ov: RoutingOverride = match req.json().await {
+                Ok(v) => v,
+                Err(e) => return Response::error(format!("invalid routing config: {e}"), 400),
+            };
+            let mut mp = self.load_marketplace().await?;
+            let mut preview_mp = mp.clone();
+            preview_mp.routing_override = ov.clone();
+            if let Err(e) = preview_mp.effective_pool(&pool).validate() {
+                return Response::error(format!("invalid resulting pool: {e}"), 400);
+            }
+            mp.routing_override = ov;
+            self.save_marketplace(&mp).await?;
+            return Response::from_json(
+                &json!({ "ok": true, "routing_override": mp.routing_override }),
+            );
+        }
+        if req.path() == "/api/telemetry/replay" {
+            let mp = self.load_marketplace().await?;
+            let effective = mp.effective_pool(&pool);
+            let events = self.load_routing_events().await?;
+            let profiles = self.build_replay_profiles(&effective, &mp);
+            let proposal = replay_strategies(&events, &profiles);
+            return Response::from_json(&proposal);
+        }
         if req.path() == "/admin" {
             let action = req.headers().get("X-IC-Action")?.unwrap_or_default();
+            if !action.is_empty() && !Features::from_env(&self.env).config_api {
+                return Response::error("config api disabled", 404);
+            }
             match action.as_str() {
                 "pause" | "resume" => {
                     self.state
