@@ -128,10 +128,21 @@ impl Scheduler {
         {
             j["last_check"] = json!(now());
             pending = true;
+            let filter = Filter {
+                vcpus: j["cpus"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n > 0),
+                mem_mib: j["mem"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n > 0),
+                ..Default::default()
+            };
             if !ic_core::managed_label(j["label"].as_str().unwrap_or_default())
                 && j["label"] != "instantcompute-arm64"
                 && self.charge(j, true).await?
-                && let Some(choice) = self.choose(pool, &Filter::default(), false).await?
+                && let Some(choice) = self.choose(pool, &filter, false).await?
                 && self.charge(j, false).await?
             {
                 j["claimed"] = json!(now());
