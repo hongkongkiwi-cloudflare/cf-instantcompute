@@ -49,6 +49,12 @@ pub struct Window {
     pub included: u32,
     pub used: u32,
 }
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct MachineSpec {
+    pub vcpus: u32,
+    #[serde(rename = "memMiB")]
+    pub mem_mib: u32,
+}
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Capacity {
     pub windows: Vec<Window>,
@@ -56,6 +62,12 @@ pub struct Capacity {
     pub price: Option<f64>,
     #[serde(rename = "extraStarts")]
     pub extras: String,
+    #[serde(default)]
+    pub machines: Option<u32>,
+    #[serde(default, rename = "maxMachines")]
+    pub max_machines: Option<u32>,
+    #[serde(default, rename = "machineSpecs")]
+    pub machine_specs: Vec<MachineSpec>,
 }
 impl Provider {
     pub fn endpoint(self, resource: &str) -> String {
@@ -65,25 +77,74 @@ impl Provider {
     }
     pub fn capacity(self, v: &Value) -> Option<Capacity> {
         match self {
-            Self::Instabox => serde_json::from_value(v.pointer("/cost/starts")?.clone()).ok(),
+            Self::Instabox => {
+                let mut cap: Capacity =
+                    serde_json::from_value(v.pointer("/cost/starts")?.clone()).ok()?;
+                cap.machines = v
+                    .get("machines")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok());
+                let max_machines_unlimited = v
+                    .pointer("/limits/unlimited")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("maxMachines")));
+                if !max_machines_unlimited {
+                    cap.max_machines = v
+                        .pointer("/limits/maxMachines")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok());
+                }
+                if let Some(specs) = v
+                    .pointer("/limits/machineSpecs")
+                    .and_then(|s| serde_json::from_value::<Vec<MachineSpec>>(s.clone()).ok())
+                    .filter(|s| !s.is_empty())
+                {
+                    cap.machine_specs = specs;
+                } else if let Some(spec) = v
+                    .pointer("/limits/machineSpec")
+                    .and_then(|s| serde_json::from_value::<MachineSpec>(s.clone()).ok())
+                {
+                    cap.machine_specs = vec![spec];
+                }
+                Some(cap)
+            }
         }
     }
 }
 impl Capacity {
+    pub fn supports_spec(&self, vcpus: Option<u32>, mem_mib: Option<u32>) -> bool {
+        if (vcpus.is_none() && mem_mib.is_none()) || self.machine_specs.is_empty() {
+            return true;
+        }
+        self.machine_specs
+            .iter()
+            .any(|s| vcpus.is_none_or(|c| s.vcpus == c) && mem_mib.is_none_or(|m| s.mem_mib == m))
+    }
     pub fn score(&self, reserve: u32, pending: u32) -> Option<u64> {
         // Never rely solely on a price check. Concurrent clients could spend after it.
         if self.extras != "fail" || self.price != Some(0.) {
             return None;
         }
+        if let (Some(used), Some(max)) = (self.machines, self.max_machines) {
+            let left = max.checked_sub(used)?.checked_sub(pending)?;
+            if left == 0 {
+                return None;
+            }
+        }
         let mut score = 1_000_000;
-        for name in ["minute", "hour", "day"] {
-            let w = self.windows.iter().find(|w| w.window == name)?;
+        for (name, required) in [("minute", false), ("hour", true), ("day", true)] {
+            let Some(w) = self.windows.iter().find(|w| w.window == name) else {
+                if required {
+                    return None;
+                }
+                continue;
+            };
             let left = w
                 .included
                 .checked_sub(w.used)?
                 .checked_sub(pending)?
                 .checked_sub(if name == "day" { reserve } else { 0 })?;
-            if left == 0 {
+            if left == 0 || w.included == 0 {
                 return None;
             }
             score = score.min(u64::from(left) * 1_000_000 / u64::from(w.included));
@@ -99,6 +160,10 @@ pub struct Filter {
     pub runner: bool,
     #[serde(default)]
     pub exclude: Vec<String>,
+    #[serde(default)]
+    pub vcpus: Option<u32>,
+    #[serde(default, rename = "memMiB")]
+    pub mem_mib: Option<u32>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lease {
@@ -171,7 +236,13 @@ impl Pool {
                 continue;
             }
             let pending = leases.iter().filter(|l| l.account == a.name).count() as u32;
-            let Some(score) = c.as_ref().and_then(|c| c.score(a.reserve, pending)) else {
+            let Some(cap) = c.as_ref() else {
+                continue;
+            };
+            if !cap.supports_spec(filter.vcpus, filter.mem_mib) {
+                continue;
+            }
+            let Some(score) = cap.score(a.reserve, pending) else {
                 continue;
             };
             // Only included starts qualify, so cheapest ties break in config order.
