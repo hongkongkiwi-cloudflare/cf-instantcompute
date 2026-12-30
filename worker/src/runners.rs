@@ -128,7 +128,7 @@ impl Scheduler {
         {
             j["last_check"] = json!(now());
             pending = true;
-            let filter = Filter {
+            let mut filter = Filter {
                 vcpus: j["cpus"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
@@ -137,12 +137,81 @@ impl Scheduler {
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .filter(|&n| n > 0),
+                api_ci: true,
+                allow_paid: false,
                 ..Default::default()
             };
-            if !ic_core::managed_label(j["label"].as_str().unwrap_or_default())
-                && j["label"] != "instantcompute-arm64"
-                && self.charge(j, true).await?
-                && let Some(choice) = self.choose(pool, &filter, false).await?
+            let label = j["label"].as_str().unwrap_or_default().to_string();
+            let can_instabox =
+                !ic_core::managed_label(&label) && label != "instantcompute-arm64";
+            let can_overflow = label != "instantcompute-instabox-medium";
+            // Tier 1: Included InstaBox starts first (skipping free-tier accounts that reject templateId: "ci").
+            let mut choice = if can_instabox && self.charge(j, true).await? {
+                self.choose(pool, &filter, false).await?
+            } else {
+                None
+            };
+            // Tier 2: Exhausted included InstaBox starts -> mark fallback for overflow (Freestyle / Modal)
+            // and trigger OVERFLOW_URL once. Wait OVERFLOW_GRACE_SECS (default 90s) before Tier 3 paid starts.
+            if choice.is_none() && can_overflow {
+                j["fallback"] = json!(true);
+                let fallback_since = match j["fallback_since"].as_u64() {
+                    Some(t) => t,
+                    None => {
+                        let t = now();
+                        j["fallback_since"] = json!(t);
+                        t
+                    }
+                };
+                if j["overflow_sent"] != true {
+                    j["overflow_sent"] = json!(true);
+                    if let (Ok(url), Ok(hook)) =
+                        (self.env.var("OVERFLOW_URL"), self.env.secret("OVERFLOW_HOOK"))
+                    {
+                        if let Some(job_id) = name
+                            .strip_prefix("ic-")
+                            .and_then(|s| s.parse::<u64>().ok())
+                        {
+                            let body = json!({
+                                "jobId": job_id,
+                                "label": label,
+                                "repo": j["repo"],
+                            });
+                            let headers = Headers::new();
+                            let _ = headers.set("Authorization", &format!("Bearer {}", hook.to_string()));
+                            let _ = headers.set("Content-Type", "application/json");
+                            let mut init = RequestInit::new();
+                            init.with_method(Method::Post)
+                                .with_headers(headers)
+                                .with_body(Some(body.to_string().into()))
+                                .with_redirect(RequestRedirect::Manual);
+                            if let Ok(req) = Request::new_with_init(&url.to_string(), &init) {
+                                let _ = Fetch::Request(req).send().await;
+                            }
+                        }
+                    }
+                }
+                let grace = self
+                    .env
+                    .var("OVERFLOW_GRACE_SECS")
+                    .ok()
+                    .and_then(|v| v.to_string().parse::<u64>().ok())
+                    .unwrap_or(90);
+                // Tier 3: Only after overflow grace window expires without a fleet claim, use paid extra starts
+                // within InstaBox's enforced extraDayCapUSD.
+                if can_instabox
+                    && now().saturating_sub(fallback_since) >= grace
+                    && self.charge(j, true).await?
+                {
+                    filter.allow_paid = true;
+                    choice = self.choose(pool, &filter, false).await?;
+                }
+            } else if choice.is_none() && can_instabox && !can_overflow && self.charge(j, true).await? {
+                // Explicitly pinned to InstaBox (no overflow) -> allow capped paid starts immediately.
+                filter.allow_paid = true;
+                choice = self.choose(pool, &filter, false).await?;
+            }
+            if let Some(choice) = choice
                 && self.charge(j, false).await?
             {
                 j["claimed"] = json!(now());
@@ -151,8 +220,6 @@ impl Scheduler {
                 j["expires"] = json!(now() + 3600);
                 console_log!("reserved runner for {}", name);
                 store.put("jobs", &jobs).await?;
-            } else if j["label"] != "instantcompute-instabox-medium" {
-                j["fallback"] = json!(true);
             }
         }
         for (name, j) in jobs

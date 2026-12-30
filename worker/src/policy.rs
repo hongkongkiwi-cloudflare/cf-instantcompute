@@ -60,13 +60,25 @@ impl Grant {
         };
         rules.as_array().is_some_and(|rules| {
             rules.iter().any(|r| {
+                let repo_match = |rule: &str, target: &str| {
+                    rule == "*"
+                        || rule == target
+                        || rule
+                            .strip_suffix("/*")
+                            .is_some_and(|org| target.starts_with(org) && target.as_bytes().get(org.len()) == Some(&b'/'))
+                };
                 ["agent", "account", "label", "repo"]
                     .iter()
                     .all(|k| r[k].as_str().is_some_and(|v| !v.is_empty()))
-                    && ["agent", "account", "label"].iter().all(|k| r[k] == msg[k])
+                    && ["agent", "account"].iter().all(|k| r[k] == msg[k])
+                    && (r["label"] == "*" || r["label"] == msg["label"])
                     && job.is_none_or(|j| {
-                        r["repo"] == j["repo"]
-                            && (r["label"] == j["label"]
+                        r["repo"]
+                            .as_str()
+                            .zip(j["repo"].as_str())
+                            .is_some_and(|(rule, target)| repo_match(rule, target))
+                            && ((r["label"] == "*" && msg["label"] == j["label"])
+                                || r["label"] == j["label"]
                                 || (r["allow_arm64_fallback"] == true
                                     && j["label"] == "instantcompute-linux-arm64"
                                     && matches!(

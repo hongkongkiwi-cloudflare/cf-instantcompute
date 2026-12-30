@@ -62,6 +62,12 @@ pub struct Capacity {
     pub price: Option<f64>,
     #[serde(rename = "extraStarts")]
     pub extras: String,
+    #[serde(default, rename = "extraDayUSD")]
+    pub extra_day_usd: Option<f64>,
+    #[serde(default, rename = "extraDayCapUSD")]
+    pub extra_day_cap_usd: Option<f64>,
+    #[serde(default)]
+    pub tier: Option<String>,
     #[serde(default)]
     pub machines: Option<u32>,
     #[serde(default, rename = "maxMachines")]
@@ -80,6 +86,10 @@ impl Provider {
             Self::Instabox => {
                 let mut cap: Capacity =
                     serde_json::from_value(v.pointer("/cost/starts")?.clone()).ok()?;
+                cap.tier = v
+                    .pointer("/org/tier")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 cap.machines = v
                     .get("machines")
                     .and_then(Value::as_u64)
@@ -120,19 +130,21 @@ impl Capacity {
             .iter()
             .any(|s| vcpus.is_none_or(|c| s.vcpus == c) && mem_mib.is_none_or(|m| s.mem_mib == m))
     }
-    pub fn score(&self, reserve: u32, pending: u32) -> Option<u64> {
-        // Never rely solely on a price check. Concurrent clients could spend after it.
-        if self.extras != "fail" || self.price != Some(0.) {
-            return None;
-        }
+    fn check_machines(&self, pending: u32) -> bool {
         if let (Some(used), Some(max)) = (self.machines, self.max_machines) {
-            let left = max.checked_sub(used)?.checked_sub(pending)?;
-            if left == 0 {
-                return None;
-            }
+            max.checked_sub(used)
+                .and_then(|n| n.checked_sub(pending))
+                .is_some_and(|left| left > 0)
+        } else {
+            true
         }
+    }
+    fn score_windows(&self, reserve: u32, pending: u32, include_day: bool) -> Option<u64> {
         let mut score = 1_000_000;
-        for (name, required) in [("minute", false), ("hour", true), ("day", true)] {
+        for (name, required) in [("minute", false), ("hour", true), ("day", include_day)] {
+            if name == "day" && !include_day {
+                continue;
+            }
             let Some(w) = self.windows.iter().find(|w| w.window == name) else {
                 if required {
                     return None;
@@ -151,6 +163,51 @@ impl Capacity {
         }
         Some(score)
     }
+    pub fn score(&self, reserve: u32, pending: u32) -> Option<u64> {
+        // Never rely solely on a price check. Concurrent clients could spend after it.
+        if self.extras != "fail" || self.price != Some(0.) {
+            return None;
+        }
+        if !self.check_machines(pending) {
+            return None;
+        }
+        self.score_windows(reserve, pending, true)
+    }
+    /// Score included free starts even when `extraStarts == "pay"` is configured on the account.
+    pub fn score_included(&self, reserve: u32, pending: u32) -> Option<u64> {
+        if (self.extras != "fail" && self.extras != "pay") || self.price != Some(0.) {
+            return None;
+        }
+        if !self.check_machines(pending) {
+            return None;
+        }
+        self.score_windows(reserve, pending, true)
+    }
+    /// Score paid extra starts within InstaBox's enforced `extraDayCapUSD`.
+    pub fn score_paid(&self, pending: u32) -> Option<u64> {
+        if self.extras != "pay" {
+            return None;
+        }
+        let price = self.price.filter(|&p| p >= 0.0 && p.is_finite())?;
+        let cap = self
+            .extra_day_cap_usd
+            .filter(|&c| c > 0.0 && c.is_finite())?;
+        let spent = self.extra_day_usd.unwrap_or(0.0);
+        if !spent.is_finite() || spent < 0.0 {
+            return None;
+        }
+        let projected = spent + price * f64::from(pending.saturating_add(1));
+        if projected > cap + 1e-9 {
+            return None;
+        }
+        if !self.check_machines(pending) {
+            return None;
+        }
+        // Still enforce minute/hour rate windows; only the daily included window is allowed to be exhausted.
+        self.score_windows(0, pending, false)?;
+        let remaining_ratio = ((cap - spent).max(0.0) / cap).min(1.0);
+        Some((remaining_ratio * 1_000_000.0) as u64)
+    }
 }
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +221,12 @@ pub struct Filter {
     pub vcpus: Option<u32>,
     #[serde(default, rename = "memMiB")]
     pub mem_mib: Option<u32>,
+    /// True when provisioning a `templateId: "ci"` machine via API (free-tier orgs reject this with 403).
+    #[serde(default)]
+    pub api_ci: bool,
+    /// True only after free/included starts and overflow providers have been exhausted.
+    #[serde(default)]
+    pub allow_paid: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lease {
@@ -239,10 +302,20 @@ impl Pool {
             let Some(cap) = c.as_ref() else {
                 continue;
             };
+            if filter.api_ci && cap.tier.as_deref() == Some("free") {
+                continue;
+            }
             if !cap.supports_spec(filter.vcpus, filter.mem_mib) {
                 continue;
             }
-            let Some(score) = cap.score(a.reserve, pending) else {
+            let Some(score) = (if filter.allow_paid {
+                cap.score_included(a.reserve, pending)
+                    .or_else(|| cap.score_paid(pending))
+            } else if filter.api_ci {
+                cap.score_included(a.reserve, pending)
+            } else {
+                cap.score(a.reserve, pending)
+            }) else {
                 continue;
             };
             // Only included starts qualify, so cheapest ties break in config order.

@@ -193,3 +193,87 @@ fn free_tier_machine_spec_filtering() {
             .is_none()
     );
 }
+
+fn pro_pay_quota(used_day: u32, extra_day_usd: f64, cap_usd: f64) -> Option<Capacity> {
+    let next_start = if used_day >= 500 { 0.05 } else { 0.0 };
+    Provider::Instabox.capacity(&json!({
+        "org": {"tier": "pro"},
+        "machines": 0,
+        "limits": {
+            "maxMachines": 500,
+            "machineSpecs": [
+                {"vcpus": 4, "memMiB": 8192, "persistentDiskGiB": 20},
+                {"vcpus": 2, "memMiB": 4096, "persistentDiskGiB": 20}
+            ]
+        },
+        "cost": {
+            "starts": {
+                "nextStartUSD": next_start,
+                "extraStarts": "pay",
+                "extraDayUSD": extra_day_usd,
+                "extraDayCapUSD": cap_usd,
+                "enforced": true,
+                "windows": [
+                    {"window": "day", "used": used_day, "included": 500},
+                    {"window": "hour", "used": 0, "included": 200},
+                    {"window": "minute", "used": 0, "included": 30}
+                ]
+            }
+        }
+    }))
+}
+
+#[test]
+fn api_ci_skips_free_tier_accounts() {
+    let p = pool();
+    let free_only = Provider::Instabox.capacity(&json!({
+        "org": {"tier": "free"},
+        "machines": 0,
+        "limits": {"maxMachines": 1, "machineSpecs": [{"vcpus": 4, "memMiB": 8192}]},
+        "cost": {
+            "starts": {
+                "nextStartUSD": 0,
+                "extraStarts": "fail",
+                "windows": [
+                    {"window": "day", "used": 0, "included": 100},
+                    {"window": "hour", "used": 0, "included": 50}
+                ]
+            }
+        }
+    }));
+    let u = [None, free_only];
+    // Preview / non-api_ci still sees free tier, but api_ci skips free tier (InstaBox 403 template_job_only).
+    assert_eq!(p.select(&Filter::default(), &u, &[]).unwrap().account, "b");
+    let api_ci = Filter {
+        api_ci: true,
+        ..Default::default()
+    };
+    assert!(p.select(&api_ci, &u, &[]).is_none());
+}
+
+#[test]
+fn pro_pay_included_vs_capped_paid_tiers() {
+    let p = pool();
+    // Exhausted included starts (500/500), $0 spent of $5/day cap.
+    let u = [pro_pay_quota(500, 0.0, 5.0), None];
+    let tier1 = Filter {
+        api_ci: true,
+        allow_paid: false,
+        ..Default::default()
+    };
+    // Tier 1 must NOT use paid starts (lets overflow run first).
+    assert!(p.select(&tier1, &u, &[]).is_none());
+    // Tier 3 (allow_paid: true) uses paid starts within extraDayCapUSD.
+    let tier3 = Filter {
+        api_ci: true,
+        allow_paid: true,
+        ..Default::default()
+    };
+    assert_eq!(p.select(&tier3, &u, &[]).unwrap().account, "a");
+    // Once extraDayCapUSD is reached ($5.00 / $5.00), Tier 3 stops.
+    let capped = [pro_pay_quota(500, 5.0, 5.0), None];
+    assert!(p.select(&tier3, &capped, &[]).is_none());
+    // When included starts remain (100/500), Tier 1 uses them even with extraStarts == "pay".
+    let included = [pro_pay_quota(100, 0.0, 5.0), None];
+    assert_eq!(p.select(&tier1, &included, &[]).unwrap().account, "a");
+}
