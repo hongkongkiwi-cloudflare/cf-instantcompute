@@ -106,7 +106,7 @@ async fn repository(
                 age
             );
             let event = json!({"action":"queued","workflow_job":job,"repository":repository,
-                "installation":{"id":installation},"sender":{"login":actor}});
+                "installation":{"id":installation},"sender":{"login":actor},"age":age});
             let mut init = RequestInit::new();
             init.with_method(Method::Post)
                 .with_body(Some(event.to_string().into()));

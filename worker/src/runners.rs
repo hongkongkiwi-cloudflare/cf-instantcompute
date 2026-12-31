@@ -83,6 +83,42 @@ impl Scheduler {
         let name = format!("ic-{id}");
         match event["action"].as_str() {
             Some("queued") => {
+                if reconcile
+                    && let (Some(age), Some(installation)) = (event["age"].as_u64(), install)
+                    && age >= 180
+                {
+                    let mut warned: BTreeMap<String, u64> =
+                        store.get("queue_alerts").await?.unwrap_or_default();
+                    warned.retain(|_, sent| now().saturating_sub(*sent) < 86400);
+                    if !warned.contains_key(&name) {
+                        let scope = json!({"repo_id":repository["id"],"installation":installation});
+                        let body = json!({
+                            "name":"InstantCompute queue delay",
+                            "head_sha":job["head_sha"],
+                            "status":"completed","conclusion":"neutral",
+                            "output":{
+                                "title":format!("Job {id} has waited {age}s for {label}"),
+                                "summary":"The scheduler is checking for a missed assignment. Inspect the runner queue and provider capacity before rerunning."
+                            }
+                        });
+                        match github::request(
+                            &self.env,
+                            &scope,
+                            &format!("repos/{repo}/check-runs"),
+                            body,
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                warned.insert(name.clone(), now());
+                                store.put("queue_alerts", warned).await?;
+                            }
+                            Err(e) => {
+                                console_warn!("unable to report queue delay for {}: {}", id, e)
+                            }
+                        }
+                    }
+                }
                 let Some(key) = placement(&jobs, id, reconcile, now()) else {
                     return Response::ok("duplicate");
                 };
