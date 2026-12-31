@@ -31,15 +31,38 @@ fn jwt(env: &Env) -> Result<String> {
     Ok(format!("{data}.{}", B64.encode(signature.to_bytes())))
 }
 async fn post(path: &str, token: &str, body: Value) -> Result<Value> {
+    send(path, token, Some(body)).await
+}
+pub(super) async fn get(path: &str, token: &str) -> Result<Value> {
+    send(path, token, None).await
+}
+pub(super) async fn reader(env: &Env, repo: &str, target: &Value) -> Result<(u64, String)> {
+    let id = target["id"].as_u64().ok_or_else(invalid)?;
+    let installation = get(&format!("repos/{repo}/installation"), &jwt(env)?).await?;
+    let install = installation["id"].as_u64().ok_or_else(invalid)?;
+    let response = post(
+        &format!("app/installations/{install}/access_tokens"),
+        &jwt(env)?,
+        json!({"repository_ids":[id],"permissions":{"actions":"read"}}),
+    )
+    .await?;
+    Ok((
+        install,
+        response["token"].as_str().ok_or_else(invalid)?.to_owned(),
+    ))
+}
+async fn send(path: &str, token: &str, body: Option<Value>) -> Result<Value> {
     let headers = Headers::new();
     headers.set("Authorization", &format!("Bearer {token}"))?;
     headers.set("Content-Type", "application/json")?;
     headers.set("User-Agent", "cf-instantcompute")?;
     let mut init = RequestInit::new();
-    init.with_method(Method::Post)
-        .with_headers(headers)
-        .with_redirect(RequestRedirect::Manual)
-        .with_body(Some(body.to_string().into()));
+    if let Some(body) = body {
+        init.with_method(Method::Post)
+            .with_body(Some(body.to_string().into()));
+    }
+    init.with_headers(headers)
+        .with_redirect(RequestRedirect::Manual);
     let mut res = Fetch::Request(Request::new_with_init(
         &format!("https://api.github.com/{path}"),
         &init,

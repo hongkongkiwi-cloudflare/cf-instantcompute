@@ -10,6 +10,7 @@ mod features;
 mod github;
 mod mcp;
 mod policy;
+mod reconcile;
 mod runners;
 mod webhooks;
 use features::Features;
@@ -28,6 +29,13 @@ fn config(env: &Env) -> Result<Pool> {
 fn check_bearer(env: &Env, secret_name: &str, header: &str) -> bool {
     env.secret(secret_name)
         .is_ok_and(|s| s.to_string().len() >= 32 && header == format!("Bearer {s}"))
+}
+
+#[event(scheduled)]
+pub async fn tick(_: ScheduledEvent, env: Env, _: ScheduleContext) {
+    if let Err(e) = reconcile::scan(&env).await {
+        console_error!("CI queue scan failed: {}", e);
+    }
 }
 
 #[event(fetch)]
@@ -415,8 +423,10 @@ impl DurableObject for Scheduler {
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let _guard = self.gate.lock().await;
         let pool = config(&self.env)?;
-        if req.path() == "/github" {
-            return self.github(req.json().await?).await;
+        if req.path() == "/github" || req.path() == "/reconcile" {
+            return self
+                .github(req.json().await?, req.path() == "/reconcile")
+                .await;
         }
         if req.path() == "/webhook" {
             return self.webhook(req.json().await?).await;

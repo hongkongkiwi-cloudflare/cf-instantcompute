@@ -63,9 +63,10 @@ impl Grant {
                 let repo_match = |rule: &str, target: &str| {
                     rule == "*"
                         || rule == target
-                        || rule
-                            .strip_suffix("/*")
-                            .is_some_and(|org| target.starts_with(org) && target.as_bytes().get(org.len()) == Some(&b'/'))
+                        || rule.strip_suffix("/*").is_some_and(|org| {
+                            target.starts_with(org)
+                                && target.as_bytes().get(org.len()) == Some(&b'/')
+                        })
                 };
                 ["agent", "account", "label", "repo"]
                     .iter()

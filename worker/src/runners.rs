@@ -3,8 +3,33 @@ use super::*;
 use std::collections::BTreeMap;
 type Jobs = BTreeMap<String, Value>;
 const LABEL: &str = "cf-instantcompute";
+fn placement(jobs: &Jobs, id: u64, reconcile: bool, time: u64) -> Option<String> {
+    let base = format!("ic-{id}");
+    let mut attempts = 0;
+    for (key, j) in jobs {
+        if key != &base && j["job_id"] != id {
+            continue;
+        }
+        attempts += 1;
+        if !reconcile
+            || j["complete"] == true
+            || (j["phase"] != "done"
+                && !(j["phase"] == "running" && j["serving"].is_u64() && j["serving"] != id))
+            || time.saturating_sub(j["queued"].as_u64().unwrap_or(time)) < 90
+        {
+            return None;
+        }
+    }
+    // Never reuse a provider idempotency key or runner registration on recovery.
+    if reconcile {
+        (attempts < 3).then(|| format!("{base}-r{time}"))
+    } else {
+        Some(base)
+    }
+}
+
 impl Scheduler {
-    pub(super) async fn github(&self, event: Value) -> Result<Response> {
+    pub(super) async fn github(&self, event: Value, reconcile: bool) -> Result<Response> {
         let job = &event["workflow_job"];
         let repository = &event["repository"];
         let Some(repo) = repository["full_name"].as_str() else {
@@ -58,18 +83,83 @@ impl Scheduler {
         let name = format!("ic-{id}");
         match event["action"].as_str() {
             Some("queued") => {
-                if jobs.contains_key(&name) {
-                    return Response::ok("duplicate");
-                }
-                jobs.insert(name, json!({"phase":"waiting","fallback":managed,"queued":now(),"actor":event["sender"]["login"],"expires":now()+900,"repo":repo,"repo_id":repository["id"],"installation":install,"group":group,"label":label,"sha":job["head_sha"],"cpus":cpus,"mem":mem}));
-            }
-            Some("completed") => {
-                jobs.entry(name.clone())
-                    .or_insert_with(|| json!({"phase":"done","expires":now()+3600,"repo":repo}));
-                if let Some(j) = jobs.get_mut(&name)
-                    && (j["phase"] == "waiting" || j["phase"] == "claimed")
+                if reconcile
+                    && let (Some(age), Some(installation)) = (event["age"].as_u64(), install)
+                    && age >= 180
                 {
-                    j["phase"] = json!("done")
+                    let mut warned: BTreeMap<String, u64> =
+                        store.get("queue_alerts").await?.unwrap_or_default();
+                    warned.retain(|_, sent| now().saturating_sub(*sent) < 86400);
+                    if !warned.contains_key(&name) {
+                        let scope = json!({"repo_id":repository["id"],"installation":installation});
+                        let body = json!({
+                            "name":"InstantCompute queue delay",
+                            "head_sha":job["head_sha"],
+                            "status":"completed","conclusion":"neutral",
+                            "output":{
+                                "title":format!("Job {id} has waited {age}s for {label}"),
+                                "summary":"The scheduler is checking for a missed assignment. Inspect the runner queue and provider capacity before rerunning."
+                            }
+                        });
+                        match github::request(
+                            &self.env,
+                            &scope,
+                            &format!("repos/{repo}/check-runs"),
+                            body,
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                warned.insert(name.clone(), now());
+                                store.put("queue_alerts", warned).await?;
+                            }
+                            Err(e) => {
+                                console_warn!("unable to report queue delay for {}: {}", id, e)
+                            }
+                        }
+                    }
+                }
+                let Some(key) = placement(&jobs, id, reconcile, now()) else {
+                    return Response::ok("duplicate");
+                };
+                let time = now();
+                jobs.insert(
+                    key,
+                    json!({
+                        "job_id":id,"recovery":reconcile.then_some(time),"phase":"waiting",
+                        "fallback":managed,"queued":time,"actor":event["sender"]["login"],
+                        "expires":time+900,"repo":repo,"repo_id":repository["id"],
+                        "installation":install,"group":group,"label":label,"sha":job["head_sha"],
+                        "cpus":cpus,"mem":mem
+                    }),
+                );
+            }
+            Some("completed" | "in_progress") => {
+                let finished = event["action"] == "completed";
+                if finished {
+                    jobs.entry(name.clone()).or_insert_with(
+                        || json!({"phase":"done","expires":now()+3600,"repo":repo}),
+                    );
+                }
+                for (key, j) in &mut jobs {
+                    if (key == &name || j["job_id"] == id) && j["repo"] == repo {
+                        if finished {
+                            j["complete"] = json!(true);
+                        }
+                        if j["phase"] == "waiting" || j["phase"] == "claimed" {
+                            j["phase"] = json!("done");
+                        }
+                    }
+                }
+                if !finished {
+                    if let Some(target) = job["runner_name"].as_str()
+                        && let Some(runner) = jobs.get_mut(target)
+                        && runner["repo"] == repo
+                    {
+                        runner["serving"] = json!(id);
+                    }
+                    store.put("jobs", jobs).await?;
+                    return Response::ok("assigned");
                 }
                 let Some(target) = job["runner_name"].as_str() else {
                     store.put("jobs", jobs).await?;
@@ -142,8 +232,7 @@ impl Scheduler {
                 ..Default::default()
             };
             let label = j["label"].as_str().unwrap_or_default().to_string();
-            let can_instabox =
-                !ic_core::managed_label(&label) && label != "instantcompute-arm64";
+            let can_instabox = !ic_core::managed_label(&label) && label != "instantcompute-arm64";
             let can_overflow = label != "instantcompute-instabox-medium";
             // Tier 1: Included InstaBox starts first (skipping free-tier accounts that reject templateId: "ci").
             let mut choice = if can_instabox && self.charge(j, true).await? {
@@ -163,31 +252,36 @@ impl Scheduler {
                         t
                     }
                 };
-                if j["overflow_sent"] != true {
-                    j["overflow_sent"] = json!(true);
-                    if let (Ok(url), Ok(hook)) =
-                        (self.env.var("OVERFLOW_URL"), self.env.secret("OVERFLOW_HOOK"))
-                    {
-                        if let Some(job_id) = name
-                            .strip_prefix("ic-")
-                            .and_then(|s| s.parse::<u64>().ok())
+                if j["overflow_sent"] != true
+                    && let (Ok(url), Ok(hook)) = (
+                        self.env.var("OVERFLOW_URL"),
+                        self.env.secret("OVERFLOW_HOOK"),
+                    )
+                    && let Some(job_id) = j["job_id"]
+                        .as_u64()
+                        .or_else(|| name.strip_prefix("ic-").and_then(|s| s.parse::<u64>().ok()))
+                {
+                    let body = json!({
+                        "jobId": job_id,
+                        "recovery":j["recovery"],
+                        "label": label,
+                        "repo": j["repo"],
+                    });
+                    let headers = Headers::new();
+                    let _ = headers.set("Authorization", &format!("Bearer {}", hook));
+                    let _ = headers.set("Content-Type", "application/json");
+                    let mut init = RequestInit::new();
+                    init.with_method(Method::Post)
+                        .with_headers(headers)
+                        .with_body(Some(body.to_string().into()))
+                        .with_redirect(RequestRedirect::Manual);
+                    if let Ok(req) = Request::new_with_init(&url.to_string(), &init) {
+                        if let Ok(response) = Fetch::Request(req).send().await
+                            && (200..300).contains(&response.status_code())
                         {
-                            let body = json!({
-                                "jobId": job_id,
-                                "label": label,
-                                "repo": j["repo"],
-                            });
-                            let headers = Headers::new();
-                            let _ = headers.set("Authorization", &format!("Bearer {}", hook.to_string()));
-                            let _ = headers.set("Content-Type", "application/json");
-                            let mut init = RequestInit::new();
-                            init.with_method(Method::Post)
-                                .with_headers(headers)
-                                .with_body(Some(body.to_string().into()))
-                                .with_redirect(RequestRedirect::Manual);
-                            if let Ok(req) = Request::new_with_init(&url.to_string(), &init) {
-                                let _ = Fetch::Request(req).send().await;
-                            }
+                            j["overflow_sent"] = json!(true);
+                        } else {
+                            console_warn!("overflow dispatch failed for {}", name);
                         }
                     }
                 }
@@ -200,13 +294,18 @@ impl Scheduler {
                 // Tier 3: Only after overflow grace window expires without a fleet claim, use paid extra starts
                 // within InstaBox's enforced extraDayCapUSD.
                 if can_instabox
+                    && j["recovery"].is_null()
                     && now().saturating_sub(fallback_since) >= grace
                     && self.charge(j, true).await?
                 {
                     filter.allow_paid = true;
                     choice = self.choose(pool, &filter, false).await?;
                 }
-            } else if choice.is_none() && can_instabox && !can_overflow && self.charge(j, true).await? {
+            } else if choice.is_none()
+                && can_instabox
+                && !can_overflow
+                && self.charge(j, true).await?
+            {
                 // Explicitly pinned to InstaBox (no overflow) -> allow capped paid starts immediately.
                 filter.allow_paid = true;
                 choice = self.choose(pool, &filter, false).await?;
@@ -633,7 +732,7 @@ kill -0 "$pid""#;
                 if j["phase"] == "claimed"
                     && j["retried"] != true
                     && j["queued"].as_u64().is_some_and(|q| now() < q + 900)
-                    && ic_core::managed_label(j["label"].as_str().unwrap_or_default())
+                    && j["fallback"] == true
                 {
                     j["phase"] = json!("waiting");
                     j["retried"] = json!(true);
@@ -650,5 +749,41 @@ kill -0 "$pid""#;
         }
         store.put("jobs", jobs).await?;
         Response::from_json(&reply)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn never_recreate_live_completed_or_recently_failed_demand() {
+        let mut jobs = Jobs::new();
+        assert_eq!(placement(&jobs, 1, false, 1).unwrap(), "ic-1");
+        for phase in [
+            "waiting", "claimed", "creating", "running", "boot", "release", "delete",
+        ] {
+            jobs.insert("ic-1".into(), json!({"phase":phase,"queued":1}));
+            assert_eq!(placement(&jobs, 1, true, 900), None);
+        }
+        jobs.insert(
+            "ic-1".into(),
+            json!({"phase":"running","serving":2,"queued":1}),
+        );
+        assert_eq!(placement(&jobs, 1, true, 120).unwrap(), "ic-1-r120");
+        jobs.insert("ic-1".into(), json!({"phase":"done","queued":1}));
+        assert_eq!(placement(&jobs, 1, false, 120), None);
+        assert_eq!(placement(&jobs, 1, true, 60), None);
+        let recovered = placement(&jobs, 1, true, 120).unwrap();
+        assert_eq!(recovered, "ic-1-r120");
+        jobs.insert(
+            recovered,
+            json!({"phase":"waiting","job_id":1,"queued":120}),
+        );
+        assert_eq!(placement(&jobs, 1, true, 240), None);
+        jobs.insert(
+            "ic-2".into(),
+            json!({"phase":"done","queued":1,"complete":true}),
+        );
+        assert_eq!(placement(&jobs, 2, true, 900), None);
     }
 }
